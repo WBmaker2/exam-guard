@@ -208,6 +208,7 @@ export function createDemoAuditResult(): AuditSessionResult {
     modelUsed: 'gemini-3.5-flash-lite (데모 프리뷰)',
     parsedItems: DEMO_PARSED_ITEMS,
     metaVerification,
+    visualVerifiedPages: [3],
     isDemoData: true,
     audits: [
       {
@@ -329,6 +330,7 @@ print("발문 기준:", 2 + 2 + 1, "그래프 눈금 기준:", 2.5 + 2 + 1.5)
           outOfScopeRisk: false,
           estimatedDifficulty: '상',
         },
+        visualImageAttached: true,
         resolved: false,
       },
       {

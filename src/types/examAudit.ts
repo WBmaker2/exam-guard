@@ -64,6 +64,9 @@ export interface ExamItemAudit {
   issues: AuditIssueDetail[];
   curriculumAlignment?: CurriculumAlignment;
   resolved?: boolean; // 교사 수정 완료 체크 상태
+  teacherNote?: string; // 교차 검토 교사 수정 메모
+  visualImageAttached?: boolean; // Stage 2에서 마스킹된 도표·그림 페이지 이미지를 직접 첨부해 검산했는지 여부
+  reAuditedAt?: string; // 단일 문항 정밀 재검산 시각 (ISO)
 }
 
 export interface BlueprintUnitSummary {
@@ -192,5 +195,24 @@ export interface AuditSessionResult {
   audits: ExamItemAudit[];
   metaVerification: ExamMetaVerification;
   blueprintReport: BlueprintReport | null;
+  visualVerifiedPages?: number[];
   isDemoData?: boolean;
+}
+
+export interface ExamGuardSessionFile {
+  app: 'exam-guard';
+  schemaVersion: 1;
+  exportedAt: string;
+  session: AuditSessionResult;
+}
+
+export interface SavedLocalSessionMeta {
+  id: string;
+  examTitle: string;
+  subject: string;
+  grade: string;
+  savedAt: string;
+  totalItems: number;
+  criticalCount: number;
+  resolvedCount: number;
 }

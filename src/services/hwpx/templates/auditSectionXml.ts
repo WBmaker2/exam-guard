@@ -183,12 +183,15 @@ export function buildAuditSectionXml(result: AuditSessionResult): string {
         item.issues.length > 0
           ? item.issues.map((iss, idx) => `${idx + 1}. [${iss.category}] ${iss.description}`).join('\n')
           : '세부 지적 사항을 확인해 주십시오.';
-      const fixSuggestions =
+      const baseFixes =
         item.issues.length > 0
           ? item.issues
               .map((iss, idx) => `${idx + 1}. ${iss.suggestedFix || '문항 재검토 필요'}`)
               .join('\n')
           : '수동 재검토 권장';
+      const fixSuggestions = item.teacherNote?.trim()
+        ? `${baseFixes}\n[검토 교사 메모] ${item.teacherNote.trim()}`
+        : baseFixes;
 
       issueRows.push([
         {

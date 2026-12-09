@@ -9,6 +9,7 @@ import {
 import type {
   AuditSessionResult,
   BlueprintReport,
+  CurriculumAlignment,
   ExamItemAudit,
   ExamSetupConfig,
   ParsedExamItem,
@@ -20,8 +21,9 @@ import {
   parseAnswerKeyText,
   verifyExamMetadata,
 } from '../pdf/examMetaVerifier';
-import { maskPdfHeaderLocally } from '../pdf/pdfHeaderMasker';
+import { extractMaskedPageImages, maskPdfHeaderLocally } from '../pdf/pdfHeaderMasker';
 import { reconcileAuditWithTeacherAnswer } from './answerMatcher';
+import { buildStage2MultimodalInput } from './stage2PromptBuilder';
 import {
   DEFAULT_AUDIT_MODEL,
   INLINE_PDF_MAX_BYTES,
@@ -31,34 +33,47 @@ import {
   uploadLargeDocumentToFilesApi,
 } from './geminiClient';
 
+export { buildStage2MultimodalInput };
+
 export interface RunAuditPipelineParams {
   file: File;
   config: ExamSetupConfig;
   onProgress: (progress: PipelineProgress) => void;
   onRemoteFileUploaded?: (remoteFile: UploadedRemoteFile) => void;
+  onPageImagesReady?: (pageImages: Record<number, string>) => void;
+}
+
+export interface ReAuditSingleItemParams {
+  item: ParsedExamItem;
+  file: File | null;
+  config: ExamSetupConfig;
+  updatedTeacherAnswer: string;
+  customInstruction?: string;
+  cachedPageImage?: string;
+  existingAlignment?: CurriculumAlignment;
+  existingTeacherNote?: string;
 }
 
 const BATCH_SIZE = 5;
 
 /**
  * Gemini 3.5 Flash-Lite 3단계 정밀 출제 검토 파이프라인 실행
- * 1) 로컬 Canvas 헤더 마스킹 (학교명/학년/출제교사 제거)
- * 2) Stage 1: 원안지 PDF 문항 구조화 파싱 (thinking_level: minimal + JSON Schema)
- * 3) 결정론적 배점 100점·문항번호·정답 분포 검산
- * 4) Stage 2: 5문항 배치 블라인드 독립 풀이 + Python code_execution (thinking_level: high)
- *    - 출제자 정답표 비공개로 확증 편향 원천 차단 후 자동 대조 (불일치/복수정답 시 CRITICAL 승격)
- *    - 429 Rate Limit 시 순차 단일/소배치 폴백
- * 5) Stage 3: 이원목적분류표·성취기준 정합성 및 난이도 균형 검토 (thinking_level: medium)
  */
 export async function runExamAuditPipeline({
   file,
   config,
   onProgress,
   onRemoteFileUploaded,
+  onPageImagesReady,
 }: RunAuditPipelineParams): Promise<AuditSessionResult> {
   const model = config.model || DEFAULT_AUDIT_MODEL;
+  const maskOptions = {
+    enabled: config.maskHeaderEnabled,
+    topPercent: config.maskTopPercent,
+    maskAllPages: config.maskAllPages,
+  };
 
-  // 0. 로컬 헤더 마스킹
+  // 0. 로컬 헤더 마스킹 & 페이지 이미지 생성
   onProgress({
     stage: 'masking',
     message: config.maskHeaderEnabled
@@ -67,21 +82,15 @@ export async function runExamAuditPipeline({
     percent: 6,
   });
 
-  const maskedDoc = await maskPdfHeaderLocally(
-    file,
-    {
-      enabled: config.maskHeaderEnabled,
-      topPercent: config.maskTopPercent,
-      maskAllPages: config.maskAllPages,
-    },
-    (page, total) => {
-      onProgress({
-        stage: 'masking',
-        message: `로컬 헤더 마스킹 및 PDF 재조립 중 (${page}/${total}쪽)...`,
-        percent: 6 + Math.round((page / Math.max(total, 1)) * 10),
-      });
-    }
-  );
+  const maskedDoc = await maskPdfHeaderLocally(file, maskOptions, (page, total) => {
+    onProgress({
+      stage: 'masking',
+      message: `로컬 헤더 마스킹 및 PDF 재조립 중 (${page}/${total}쪽)...`,
+      percent: 6 + Math.round((page / Math.max(total, 1)) * 10),
+    });
+  });
+
+  const pageImages: Record<number, string> = { ...maskedDoc.pageImages };
 
   // 20MB 초과 PDF는 Files API 업로드, 20MB 이하는 인라인 전송
   let mediaBlock: Record<string, unknown>;
@@ -129,12 +138,12 @@ export async function runExamAuditPipeline({
     thinkingLevel: 'minimal',
     jsonSchema: parsedExamItemsJsonSchema,
     systemInstruction:
-      '당신은 대한민국 중·고등학교 지필평가 원안지 구조화 파서입니다. 수식은 정확히 LaTeX($...$)로 표기하고, 보기 번호는 "1"~"5" 숫자로 정규화하며, 그림·표의 모든 수치와 축 라벨을 누락 없이 figureDescription에 기록하십시오.',
+      '당신은 대한민국 중·고등학교 지필평가 원안지 구조화 파서입니다. 수식은 정확히 LaTeX($...$)로 표기하고, 보기 번호는 "1"~"5" 숫자로 정규화하며, 그림·표·그래프가 포함된 문항은 반드시 hasVisualElement를 true로 설정하고 모든 수치와 축 라벨을 figureDescription에 기록하십시오.',
     input: [
       {
         type: 'text',
         text: `첨부된 시험 원안지(총 ${maskedDoc.pageCount}쪽, 교과: ${config.subject}, 대상: ${config.grade})에서 모든 문항을 번호순으로 추출해 JSON으로 반환해줘.
-각 문항의 번호(itemNumber), 페이지 번호(pageNumber), 문항 유형(객관식/단답형/서술형), 배점(points), 발문(stem), 보기(choices: 1~5), 단서 조건(conditions), 그림·도표 설명(figureDescription)을 누락 없이 정리해줘.`,
+각 문항의 번호(itemNumber), 페이지 번호(pageNumber), 문항 유형(객관식/단답형/서술형), 배점(points), 발문(stem), 보기(choices: 1~5), 단서 조건(conditions), 그림·도표 설명(figureDescription), 도표·그림 포함 여부(hasVisualElement)를 누락 없이 정리해줘.`,
       },
       mediaBlock,
     ],
@@ -150,21 +159,42 @@ export async function runExamAuditPipeline({
     throw new Error('원안지에서 문항을 추출하지 못했습니다. 선명한 PDF 또는 이미지인지 확인해 주세요.');
   }
 
+  // 마스킹 OFF 상태였더라도 도표·그림 포함 페이지 이미지는 Stage 2 멀티모달 검산을 위해 추출
+  const missingVisualPages = Array.from(
+    new Set(
+      parsedItems
+        .filter((it) => it.hasVisualElement && !pageImages[it.pageNumber])
+        .map((it) => it.pageNumber)
+    )
+  );
+  if (missingVisualPages.length > 0) {
+    const extracted = await extractMaskedPageImages(file, missingVisualPages, maskOptions);
+    Object.assign(pageImages, extracted);
+  }
+  onPageImagesReady?.(pageImages);
+
   // 결정론적 1차 메타 검산
   const teacherAnswerMap = parseAnswerKeyText(config.answerKeyText);
   const metaVerification = verifyExamMetadata(parsedItems, teacherAnswerMap);
 
-  // Stage 2: 5문항 배치 블라인드 독립 풀이 + Python Code Execution 검산 (thinking_level: high)
+  // Stage 2: 5문항 배치 블라인드 독립 풀이 + 도표 이미지 멀티모달 + Python Code Execution 검산
   const batches = chunkArray(parsedItems, BATCH_SIZE);
   const auditedItems: ExamItemAudit[] = [];
+  const visualVerifiedPageSet = new Set<number>();
   let rateLimitFallbackActive = false;
 
   for (let bIdx = 0; bIdx < batches.length; bIdx += 1) {
     const batch = batches[bIdx];
     const progressBase = 36 + Math.round((bIdx / batches.length) * 44);
+    const batchVisualCount = new Set(
+      batch.filter((it) => it.hasVisualElement && pageImages[it.pageNumber]).map((it) => it.pageNumber)
+    ).size;
+
     onProgress({
       stage: 'stage2_auditing',
-      message: `Stage 2: 블라인드 독립 풀이 및 Python 코드 검산 중 (배치 ${bIdx + 1}/${batches.length} · 문항 ${batch.map((i) => i.itemNumber).join(', ')})...`,
+      message: `Stage 2: 블라인드 독립 풀이·Python 검산 중 (배치 ${bIdx + 1}/${batches.length} · 문항 ${batch
+        .map((i) => i.itemNumber)
+        .join(', ')}${batchVisualCount > 0 ? ` · 도표 이미지 ${batchVisualCount}쪽 첨부` : ''})...`,
       percent: progressBase,
       currentBatch: bIdx + 1,
       totalBatches: batches.length,
@@ -172,11 +202,13 @@ export async function runExamAuditPipeline({
     });
 
     try {
-      const batchAudits = await auditItemBatch(
+      const { audits: batchAudits, attachedPages } = await auditItemBatch(
         batch,
         config,
         model,
         teacherAnswerMap,
+        pageImages,
+        undefined,
         (attempt, waitMs) => {
           rateLimitFallbackActive = true;
           onProgress({
@@ -189,10 +221,10 @@ export async function runExamAuditPipeline({
           });
         }
       );
+      attachedPages.forEach((p) => visualVerifiedPageSet.add(p));
       auditedItems.push(...batchAudits);
     } catch (err) {
       if (isRateLimitError(err) && batch.length > 1) {
-        // 429 발생 시 문항 단위 순차 폴백
         rateLimitFallbackActive = true;
         for (const singleItem of batch) {
           onProgress({
@@ -203,12 +235,14 @@ export async function runExamAuditPipeline({
             totalBatches: batches.length,
             rateLimitFallbackActive: true,
           });
-          const singleAudit = await auditItemBatch(
+          const { audits: singleAudit, attachedPages } = await auditItemBatch(
             [singleItem],
             config,
             model,
-            teacherAnswerMap
+            teacherAnswerMap,
+            pageImages
           );
+          attachedPages.forEach((p) => visualVerifiedPageSet.add(p));
           auditedItems.push(...singleAudit);
         }
       } else {
@@ -333,7 +367,9 @@ ${JSON.stringify(
 
   onProgress({
     stage: 'completed',
-    message: `검토 완료 — 총 ${finalAudits.length}문항 분석 완료`,
+    message: `검토 완료 — 총 ${finalAudits.length}문항 분석 완료${
+      visualVerifiedPageSet.size > 0 ? ` (도표·그림 ${visualVerifiedPageSet.size}쪽 이미지 대조 포함)` : ''
+    }`,
     percent: 100,
     rateLimitFallbackActive,
   });
@@ -350,7 +386,64 @@ ${JSON.stringify(
     audits: finalAudits,
     metaVerification,
     blueprintReport,
+    visualVerifiedPages: Array.from(visualVerifiedPageSet).sort((a, b) => a - b),
     isDemoData: false,
+  };
+}
+
+/**
+ * 단일 문항 정밀 재검산:
+ * - 전체 시험지를 다시 파싱하지 않고 특정 1개 문항만 thinking_level="high" + code_execution +
+ *   해당 페이지 마스킹 이미지 첨부로 즉시 재검증합니다.
+ */
+export async function reAuditSingleItem({
+  item,
+  file,
+  config,
+  updatedTeacherAnswer,
+  customInstruction,
+  cachedPageImage,
+  existingAlignment,
+  existingTeacherNote,
+}: ReAuditSingleItemParams): Promise<ExamItemAudit> {
+  const model = config.model || DEFAULT_AUDIT_MODEL;
+  const pageImages: Record<number, string> = {};
+
+  if (cachedPageImage) {
+    pageImages[item.pageNumber] = cachedPageImage;
+  } else if (file) {
+    const extracted = await extractMaskedPageImages(file, [item.pageNumber], {
+      enabled: config.maskHeaderEnabled,
+      topPercent: config.maskTopPercent,
+      maskAllPages: config.maskAllPages,
+    });
+    Object.assign(pageImages, extracted);
+  }
+
+  const teacherMap: Record<string, string> = updatedTeacherAnswer.trim()
+    ? { [normalizeItemNumber(item.itemNumber)]: updatedTeacherAnswer.trim() }
+    : {};
+
+  const { audits, attachedPages } = await auditItemBatch(
+    [item],
+    config,
+    model,
+    teacherMap,
+    pageImages,
+    {
+      forceAttachPageImages: true,
+      customInstruction,
+    }
+  );
+
+  const nextAudit = audits[0];
+  return {
+    ...nextAudit,
+    curriculumAlignment: existingAlignment,
+    teacherNote: existingTeacherNote,
+    visualImageAttached: attachedPages.includes(item.pageNumber),
+    reAuditedAt: new Date().toISOString(),
+    resolved: false,
   };
 }
 
@@ -359,8 +452,13 @@ async function auditItemBatch(
   config: ExamSetupConfig,
   model: string,
   teacherAnswerMap: Record<string, string>,
+  pageImages: Record<number, string>,
+  options?: { forceAttachPageImages?: boolean; customInstruction?: string },
   onRateLimitRetry?: (attempt: number, waitMs: number) => void
-): Promise<ExamItemAudit[]> {
+): Promise<{ audits: ExamItemAudit[]; attachedPages: number[] }> {
+  const { input, attachedPages } = buildStage2MultimodalInput(batch, config, pageImages, options);
+  const attachedSet = new Set(attachedPages);
+
   const stage2Res = await callGeminiInteraction({
     apiKey: config.apiKey,
     model,
@@ -369,16 +467,8 @@ async function auditItemBatch(
     jsonSchema: itemAuditResultJsonSchema,
     onRateLimitRetry,
     systemInstruction:
-      '당신은 대한민국 중·고등학교 지필평가 교차 검토 수석 검토관입니다. 출제자의 정답을 전혀 알지 못하는 블라인드 상태에서 각 문항을 독립적으로 완벽히 풀이하고, 모든 수치 계산·방정식·확률·단위 환산·도표 수치는 반드시 Python code_execution으로 직접 연산 검산하십시오. 확증 편향 없이 복수정답, 정답 없음, 계산 오류, 도표 불일치, 발문 모호성, 오탈자를 엄격하게 판별하십시오.',
-    input: `교과: ${config.subject} (${config.grade})
-아래 ${batch.length}개 문항을 출제자의 정답을 모르는 상태에서 독립적으로 풀이하고 검증해줘.
-1. 수치 계산, 방정식, 확률, 물리/화학 단위 계산, 그래프 수치 확인이 필요한 문항은 반드시 Python code_execution으로 직접 계산 검증해줘.
-2. 객관식 선지 1~5를 각각 참/거짓 판별하여 '복수정답 가능성' 또는 '정답 없음' 여부를 진단해줘.
-3. 발문의 중의적 표현, 조건 누락, 오탈자, 문법 오류를 찾아 심각도(CRITICAL/WARNING/INFO)로 분류하고 구체적인 수정 제안(suggestedFix)을 작성해줘.
-4. independentSolution에는 LaTeX 수식($...$)을 사용해 단계별 풀이를 명확히 작성해줘.
-
-검토 대상 문항 JSON:
-${JSON.stringify(batch)}`,
+      '당신은 대한민국 중·고등학교 지필평가 교차 검토 수석 검토관입니다. 출제자의 정답을 전혀 알지 못하는 블라인드 상태에서 각 문항을 독립적으로 완벽히 풀이하고, 모든 수치 계산·방정식·확률·단위 환산·도표 수치는 반드시 Python code_execution으로 직접 연산 검산하십시오. 원안지 페이지 이미지가 함께 첨부된 경우 그래프 축·눈금·도형 수치까지 육안 판독하여 발문과의 불일치를 엄격하게 판별하십시오.',
+    input,
   });
 
   const parsedStage2 = Stage2OutputZod.parse(parseJsonSafely(stage2Res.outputText));
@@ -386,7 +476,7 @@ ${JSON.stringify(batch)}`,
     parsedStage2.audits.map((a) => [normalizeItemNumber(a.itemNumber), a])
   );
 
-  return batch.map((item) => {
+  const audits = batch.map((item) => {
     const normNum = normalizeItemNumber(item.itemNumber);
     const rawAudit = auditByNum.get(normNum) ?? {
       itemNumber: normNum,
@@ -406,8 +496,22 @@ ${JSON.stringify(batch)}`,
     };
 
     const teacherAnswer = teacherAnswerMap[normNum] ?? teacherAnswerMap[item.itemNumber];
-    return reconcileAuditWithTeacherAnswer(item, rawAudit, teacherAnswer, stage2Res.codeExecutionLog);
+    const reconciled = reconcileAuditWithTeacherAnswer(
+      item,
+      rawAudit,
+      teacherAnswer,
+      stage2Res.codeExecutionLog
+    );
+
+    return {
+      ...reconciled,
+      visualImageAttached:
+        attachedSet.has(item.pageNumber) &&
+        Boolean(options?.forceAttachPageImages || item.hasVisualElement),
+    };
   });
+
+  return { audits, attachedPages };
 }
 
 function chunkArray<T>(list: T[], size: number): T[][] {

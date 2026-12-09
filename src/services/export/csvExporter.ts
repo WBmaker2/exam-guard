@@ -18,8 +18,10 @@ export function buildIssuesCsv(result: AuditSessionResult): string {
     '정답대조상태',
     '성취기준',
     '추정난이도',
+    '도표이미지검산',
     '지적사항',
     '수정제안',
+    '교사수정메모',
     '수정완료여부',
   ];
 
@@ -37,8 +39,10 @@ export function buildIssuesCsv(result: AuditSessionResult): string {
       a.answerMatchStatus,
       a.curriculumAlignment?.matchedStandard ?? '',
       a.curriculumAlignment?.estimatedDifficulty ?? '',
+      a.visualImageAttached ? '첨부검산' : '텍스트',
       issueText || '이상 없음',
       fixText,
+      a.teacherNote ?? '',
       a.resolved ? '완료' : '미완료',
     ]
       .map(csvCell)

@@ -9,7 +9,11 @@ import {
   ChevronUp,
   Code2,
   FileSearch,
+  Image as ImageIcon,
   Info,
+  Loader2,
+  MessageSquarePlus,
+  RefreshCw,
   Square,
 } from 'lucide-react';
 import type { AuditSeverity, ExamItemAudit } from '../../types/examAudit';
@@ -18,8 +22,13 @@ import { MathText } from '../MathText';
 interface AuditFeedTabProps {
   audits: ExamItemAudit[];
   highlightedItemNumber: string | null;
+  hasApiKey: boolean;
+  reAuditingItemNumber: string | null;
   onJumpToPage: (pageNumber: number, itemNumber: string) => void;
   onToggleResolved: (itemNumber: string) => void;
+  onUpdateTeacherNote: (itemNumber: string, note: string) => void;
+  onReconcileAnswerLocally: (itemNumber: string, updatedAnswer: string) => void;
+  onReAuditWithAi: (itemNumber: string, updatedAnswer: string, customInstruction?: string) => void;
 }
 
 type FilterOption = 'ALL' | AuditSeverity;
@@ -60,13 +69,22 @@ const SEVERITY_META: Record<
 export function AuditFeedTab({
   audits,
   highlightedItemNumber,
+  hasApiKey,
+  reAuditingItemNumber,
   onJumpToPage,
   onToggleResolved,
+  onUpdateTeacherNote,
+  onReconcileAnswerLocally,
+  onReAuditWithAi,
 }: AuditFeedTabProps) {
   const [filter, setFilter] = useState<FilterOption>('ALL');
   const [hideResolved, setHideResolved] = useState(false);
   const [expandedSolutions, setExpandedSolutions] = useState<Record<string, boolean>>({});
   const [expandedCodeLogs, setExpandedCodeLogs] = useState<Record<string, boolean>>({});
+  const [openReAuditPanels, setOpenReAuditPanels] = useState<Record<string, boolean>>({});
+  const [openNotePanels, setOpenNotePanels] = useState<Record<string, boolean>>({});
+  const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
+  const [draftPrompts, setDraftPrompts] = useState<Record<string, string>>({});
 
   const counts = useMemo(() => {
     const map: Record<FilterOption, number> = {
@@ -99,6 +117,20 @@ export function AuditFeedTab({
 
   const toggleCodeLog = (itemNumber: string) => {
     setExpandedCodeLogs((prev) => ({ ...prev, [itemNumber]: !prev[itemNumber] }));
+  };
+
+  const toggleReAuditPanel = (item: ExamItemAudit) => {
+    setOpenReAuditPanels((prev) => {
+      const next = !prev[item.itemNumber];
+      if (next && draftAnswers[item.itemNumber] === undefined) {
+        setDraftAnswers((d) => ({ ...d, [item.itemNumber]: item.teacherAnswer }));
+      }
+      return { ...prev, [item.itemNumber]: next };
+    });
+  };
+
+  const toggleNotePanel = (itemNumber: string) => {
+    setOpenNotePanels((prev) => ({ ...prev, [itemNumber]: !prev[itemNumber] }));
   };
 
   const filterChips: Array<{ id: FilterOption; label: string }> = [
@@ -164,9 +196,14 @@ export function AuditFeedTab({
             const meta = SEVERITY_META[item.severity];
             const SeverityIcon = meta.icon;
             const isHighlighted = highlightedItemNumber === item.itemNumber;
+            const isReAuditing = reAuditingItemNumber === item.itemNumber;
             const solutionOpen =
               expandedSolutions[item.itemNumber] ?? item.severity === 'CRITICAL';
             const codeLogOpen = expandedCodeLogs[item.itemNumber] ?? false;
+            const reAuditOpen = openReAuditPanels[item.itemNumber] ?? false;
+            const noteOpen = openNotePanels[item.itemNumber] ?? Boolean(item.teacherNote?.trim());
+            const draftAnswerVal = draftAnswers[item.itemNumber] ?? item.teacherAnswer;
+            const draftPromptVal = draftPrompts[item.itemNumber] ?? '';
 
             return (
               <article
@@ -209,6 +246,22 @@ export function AuditFeedTab({
                     {item.curriculumAlignment && (
                       <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
                         난이도 {item.curriculumAlignment.estimatedDifficulty}
+                      </span>
+                    )}
+
+                    {item.visualImageAttached && (
+                      <span
+                        data-testid={`visual-verified-badge-${item.itemNumber}`}
+                        className="inline-flex items-center gap-1 rounded bg-sky-50 border border-sky-200 px-2 py-0.5 text-[11px] font-semibold text-sky-800"
+                      >
+                        <ImageIcon className="h-3 w-3" aria-hidden="true" />
+                        도표 이미지 검산
+                      </span>
+                    )}
+
+                    {item.reAuditedAt && (
+                      <span className="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
+                        재검산 반영됨
                       </span>
                     )}
                   </div>
@@ -304,8 +357,8 @@ export function AuditFeedTab({
                     </div>
                   )}
 
-                  {/* 확장 도구 바: 원안지 위치 이동 / KaTeX 독립 풀이 / Python 검산 로그 */}
-                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5">
+                  {/* 확장 도구 바 */}
+                  <div className="no-print flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5">
                     <button
                       type="button"
                       onClick={() => onJumpToPage(item.pageNumber, item.itemNumber)}
@@ -346,7 +399,142 @@ export function AuditFeedTab({
                         )}
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => toggleReAuditPanel(item)}
+                      aria-expanded={reAuditOpen}
+                      data-testid={`reaudit-toggle-${item.itemNumber}`}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 text-slate-500 ${isReAuditing ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>정답 수정 · 재검산</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleNotePanel(item.itemNumber)}
+                      aria-expanded={noteOpen}
+                      data-testid={`note-toggle-${item.itemNumber}`}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <MessageSquarePlus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                      <span>{item.teacherNote?.trim() ? '검토 메모 수정' : '검토 메모'}</span>
+                    </button>
                   </div>
+
+                  {/* 단일 문항 정답 수정 & 정밀 재검산 패널 */}
+                  {reAuditOpen && (
+                    <div className="no-print rounded-lg border border-blue-200 bg-blue-50/40 p-3.5 space-y-2.5 text-xs">
+                      <div className="font-semibold text-slate-900">
+                        {item.itemNumber}번 문항 정답표 정정 및 단일 정밀 재검산
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-[160px_minmax(0,1fr)] gap-2.5">
+                        <div>
+                          <label
+                            htmlFor={`reaudit-ans-${item.itemNumber}`}
+                            className="block text-[11px] font-semibold text-slate-700 mb-1"
+                          >
+                            수정할 출제자 정답
+                          </label>
+                          <input
+                            id={`reaudit-ans-${item.itemNumber}`}
+                            type="text"
+                            value={draftAnswerVal}
+                            onChange={(e) =>
+                              setDraftAnswers((prev) => ({
+                                ...prev,
+                                [item.itemNumber]: e.target.value,
+                              }))
+                            }
+                            placeholder="예: 4 또는 x=5"
+                            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor={`reaudit-prompt-${item.itemNumber}`}
+                            className="block text-[11px] font-semibold text-slate-700 mb-1"
+                          >
+                            AI 추가 정밀 확인 요청 (선택 — AI 재검산 시 반영)
+                          </label>
+                          <input
+                            id={`reaudit-prompt-${item.itemNumber}`}
+                            type="text"
+                            value={draftPromptVal}
+                            onChange={(e) =>
+                              setDraftPrompts((prev) => ({
+                                ...prev,
+                                [item.itemNumber]: e.target.value,
+                              }))
+                            }
+                            placeholder="예: 단서 조건을 a>0으로 보완했을 때 유일해가 성립하는지 검산해줘"
+                            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => onReconcileAnswerLocally(item.itemNumber, draftAnswerVal)}
+                          data-testid={`reconcile-local-btn-${item.itemNumber}`}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-800 hover:bg-slate-50"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                          <span>정답표만 즉시 재대조 (API 미사용)</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={Boolean(reAuditingItemNumber) || !hasApiKey}
+                          onClick={() =>
+                            onReAuditWithAi(item.itemNumber, draftAnswerVal, draftPromptVal)
+                          }
+                          title={
+                            hasApiKey
+                              ? '이 문항만 thinking_level=high + Python + 해당 쪽 마스킹 이미지로 정밀 재검산합니다.'
+                              : 'API 키를 입력하면 AI 정밀 재검산을 사용할 수 있습니다.'
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-md bg-[#1E3A5F] px-3 py-1.5 font-semibold text-white hover:bg-[#162D4A] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+                        >
+                          {isReAuditing ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>
+                            {isReAuditing
+                              ? 'AI 정밀 재검산 중...'
+                              : 'AI 정밀 재검산 (이미지+Python)'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 교차 검토 교사 수정 메모 (.hwpx / CSV / 세션 파일 자동 포함) */}
+                  {noteOpen && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 text-xs">
+                      <label
+                        htmlFor={`teacher-note-${item.itemNumber}`}
+                        className="block text-[11px] font-semibold text-slate-700 mb-1"
+                      >
+                        교차 검토 교사 수정 메모 (검토 의견서 .hwpx · CSV · 세션 파일에 자동 포함)
+                      </label>
+                      <textarea
+                        id={`teacher-note-${item.itemNumber}`}
+                        rows={2}
+                        value={item.teacherNote ?? ''}
+                        onChange={(e) => onUpdateTeacherNote(item.itemNumber, e.target.value)}
+                        placeholder="예: 2차 원안지에서 보기 ④를 log_2 48로 수정 반영 완료 (출제교사 확인)"
+                        className="w-full rounded-md border border-slate-300 bg-white p-2 text-xs text-slate-900 placeholder:text-slate-400"
+                      />
+                    </div>
+                  )}
 
                   {/* KaTeX 독립 풀이 본문 */}
                   {solutionOpen && (
