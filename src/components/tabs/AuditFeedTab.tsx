@@ -16,7 +16,7 @@ import {
   RefreshCw,
   Square,
 } from 'lucide-react';
-import type { AuditSeverity, ExamItemAudit } from '../../types/examAudit';
+import type { AuditSeverity, ExamItemAudit, RoiCropSelection } from '../../types/examAudit';
 import { MathText } from '../MathText';
 
 interface AuditFeedTabProps {
@@ -24,11 +24,18 @@ interface AuditFeedTabProps {
   highlightedItemNumber: string | null;
   hasApiKey: boolean;
   reAuditingItemNumber: string | null;
+  activeRoiCrop: RoiCropSelection | null;
+  onClearRoiCrop: () => void;
   onJumpToPage: (pageNumber: number, itemNumber: string) => void;
   onToggleResolved: (itemNumber: string) => void;
   onUpdateTeacherNote: (itemNumber: string, note: string) => void;
   onReconcileAnswerLocally: (itemNumber: string, updatedAnswer: string) => void;
-  onReAuditWithAi: (itemNumber: string, updatedAnswer: string, customInstruction?: string) => void;
+  onReAuditWithAi: (
+    itemNumber: string,
+    updatedAnswer: string,
+    customInstruction?: string,
+    useRoiCrop?: boolean
+  ) => void;
 }
 
 type FilterOption = 'ALL' | AuditSeverity;
@@ -71,6 +78,8 @@ export function AuditFeedTab({
   highlightedItemNumber,
   hasApiKey,
   reAuditingItemNumber,
+  activeRoiCrop,
+  onClearRoiCrop,
   onJumpToPage,
   onToggleResolved,
   onUpdateTeacherNote,
@@ -477,6 +486,36 @@ export function AuditFeedTab({
                         </div>
                       </div>
 
+                      {activeRoiCrop && (
+                        <div
+                          data-testid={`reaudit-roi-preview-${item.itemNumber}`}
+                          className="flex items-center justify-between gap-2 rounded-md border border-blue-200 bg-white p-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <img
+                              src={activeRoiCrop.previewDataUrl}
+                              alt="첨부될 도표 크롭 ROI"
+                              className="h-9 w-14 rounded border border-slate-200 object-contain shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-semibold text-blue-900">
+                                {activeRoiCrop.pageNumber}쪽 고해상도 수동 크롭 도표(ROI) 첨부됨
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                AI 정밀 재검산 시 전체 페이지와 함께 확대 도표가 우선 판독됩니다.
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={onClearRoiCrop}
+                            className="shrink-0 rounded border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                          >
+                            크롭 해제
+                          </button>
+                        </div>
+                      )}
+
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         <button
                           type="button"
@@ -492,11 +531,11 @@ export function AuditFeedTab({
                           type="button"
                           disabled={Boolean(reAuditingItemNumber) || !hasApiKey}
                           onClick={() =>
-                            onReAuditWithAi(item.itemNumber, draftAnswerVal, draftPromptVal)
+                            onReAuditWithAi(item.itemNumber, draftAnswerVal, draftPromptVal, true)
                           }
                           title={
                             hasApiKey
-                              ? '이 문항만 thinking_level=high + Python + 해당 쪽 마스킹 이미지로 정밀 재검산합니다.'
+                              ? '이 문항만 thinking_level=high + Python + 해당 쪽 마스킹 이미지(및 크롭 ROI)로 정밀 재검산합니다.'
                               : 'API 키를 입력하면 AI 정밀 재검산을 사용할 수 있습니다.'
                           }
                           className="inline-flex items-center gap-1.5 rounded-md bg-[#1E3A5F] px-3 py-1.5 font-semibold text-white hover:bg-[#162D4A] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
@@ -509,7 +548,9 @@ export function AuditFeedTab({
                           <span>
                             {isReAuditing
                               ? 'AI 정밀 재검산 중...'
-                              : 'AI 정밀 재검산 (이미지+Python)'}
+                              : activeRoiCrop
+                                ? 'AI 정밀 재검산 (크롭 ROI+Python)'
+                                : 'AI 정밀 재검산 (이미지+Python)'}
                           </span>
                         </button>
                       </div>

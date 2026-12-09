@@ -679,3 +679,74 @@ export async function generateDemoExamPdfFile(): Promise<File> {
     type: 'application/pdf',
   });
 }
+
+/**
+ * 1차 ↔ 2차 원안지 수정 비교(Diff) 체험용 1차 원안지 기준선 데이터
+ * - 3번(치명 계산오류) & 5번(주의 발문모호) -> 현재 2차에서 해결됨(RESOLVED)
+ * - 4번(복수정답) & 6번(정답 불일치) -> 2차에서도 미해결 잔존(PERSISTING)
+ * - 8번(도표 불일치) -> 1차엔 정상이었으나 2차 도표 편집 중 신규 발생(NEW_ISSUE)
+ */
+export function createDemoBaselineAuditResult(): AuditSessionResult {
+  const base = createDemoAuditResult();
+  const baselineAudits = base.audits.map((audit) => {
+    if (audit.itemNumber === '3') {
+      return {
+        ...audit,
+        points: 7.0,
+        teacherAnswer: '2',
+        aiDerivedAnswers: ['1'],
+        answerMatchStatus: 'MISMATCH' as const,
+        severity: 'CRITICAL' as const,
+        issues: [
+          {
+            category: '정답 없음/불일치' as const,
+            severity: 'CRITICAL' as const,
+            description: '1차 원안 정답표에 ②번(3)으로 오기입되어 있었으나 검산 결과 ①번(2)이 정답입니다.',
+            problematicSpan: '출제자 정답: 2 ≠ 검산: 1',
+            suggestedFix: '정답표를 ①번으로 정정하십시오.',
+          },
+        ],
+      };
+    }
+    if (audit.itemNumber === '5') {
+      return {
+        ...audit,
+        severity: 'WARNING' as const,
+        issues: [
+          {
+            category: '발문 모호성' as const,
+            severity: 'WARNING' as const,
+            description: '1차 원안 발문에 "점근선"을 "직선"으로 모호하게 표기해 해석 여지가 있었습니다.',
+            problematicSpan: '그래프의 직선의 방정식은?',
+            suggestedFix: '"그래프의 점근선의 방정식은?"으로 명확히 수정하십시오.',
+          },
+        ],
+      };
+    }
+    if (audit.itemNumber === '8') {
+      return {
+        ...audit,
+        severity: 'PASS' as const,
+        issues: [],
+      };
+    }
+    return audit;
+  });
+
+  const baselineItems = base.parsedItems.map((it) =>
+    it.itemNumber === '3' ? { ...it, points: 7.0 } : it
+  );
+  const teacherMap: Record<string, string> = {};
+  baselineAudits.forEach((a) => {
+    if (a.teacherAnswer) teacherMap[a.itemNumber] = a.teacherAnswer;
+  });
+
+  return {
+    ...base,
+    examTitle: '2026학년도 1학기 중간고사 수학Ⅰ (1차 원안지 기준선)',
+    auditedAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+    parsedItems: baselineItems,
+    audits: baselineAudits,
+    metaVerification: verifyExamMetadata(baselineItems, teacherMap),
+  };
+}

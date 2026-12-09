@@ -56,6 +56,15 @@ const MetaVerificationZod = z.object({
       isBiased: z.boolean(),
     })
   ),
+  blueprintPointMismatches: z
+    .array(
+      z.object({
+        itemNumber: z.string(),
+        examPoints: z.number(),
+        blueprintPoints: z.number(),
+      })
+    )
+    .optional(),
   issues: z.array(
     z.object({
       code: z.enum([
@@ -65,6 +74,8 @@ const MetaVerificationZod = z.object({
         'MISSING_TEACHER_ANSWER',
         'ANSWER_BIAS_WARNING',
         'INVALID_POINTS',
+        'BLUEPRINT_POINTS_MISMATCH',
+        'BLUEPRINT_ITEM_COUNT_MISMATCH',
       ]),
       severity: z.enum(['CRITICAL', 'WARNING', 'INFO']),
       message: z.string(),

@@ -1,5 +1,7 @@
 import type {
   AnswerChoiceDistribution,
+  BlueprintItemExpectation,
+  BlueprintPointMismatch,
   ExamMetaVerification,
   MetaVerificationIssue,
   ParsedExamItem,
@@ -123,7 +125,8 @@ export function sumPointsScaled(pointsList: number[]): number {
  */
 export function verifyExamMetadata(
   items: ParsedExamItem[],
-  teacherAnswerMap: Record<string, string>
+  teacherAnswerMap: Record<string, string>,
+  blueprintExpectations: BlueprintItemExpectation[] = []
 ): ExamMetaVerification {
   const issues: MetaVerificationIssue[] = [];
 
@@ -274,6 +277,52 @@ export function verifyExamMetadata(
     });
   }
 
+  // 6) 원안지 배점 vs 이원목적분류표 배점 결정론적 교차 검산
+  const blueprintPointMismatches: BlueprintPointMismatch[] = [];
+  if (blueprintExpectations.length > 0) {
+    const expMap = new Map<string, BlueprintItemExpectation>();
+    for (const exp of blueprintExpectations) {
+      expMap.set(normalizeItemNumber(exp.itemNumber), exp);
+    }
+
+    if (items.length > 0 && blueprintExpectations.length !== items.length) {
+      issues.push({
+        code: 'BLUEPRINT_ITEM_COUNT_MISMATCH',
+        severity: 'WARNING',
+        message: `원안지 문항 수(${items.length}문항)와 이원목적분류표 문항 수(${blueprintExpectations.length}문항)가 일치하지 않습니다.`,
+        relatedItems: [],
+      });
+    }
+
+    for (const item of items) {
+      const normNum = normalizeItemNumber(item.itemNumber);
+      const exp = expMap.get(normNum);
+      if (exp && typeof exp.expectedPoints === 'number' && Number.isFinite(exp.expectedPoints)) {
+        const examScaled = Math.round(item.points * 100);
+        const bpScaled = Math.round(exp.expectedPoints * 100);
+        if (examScaled !== bpScaled) {
+          blueprintPointMismatches.push({
+            itemNumber: normNum,
+            examPoints: item.points,
+            blueprintPoints: exp.expectedPoints,
+          });
+        }
+      }
+    }
+
+    if (blueprintPointMismatches.length > 0) {
+      const detail = blueprintPointMismatches
+        .map((m) => `${m.itemNumber}번(원안지 ${m.examPoints}점 ≠ 분류표 ${m.blueprintPoints}점)`)
+        .join(', ');
+      issues.push({
+        code: 'BLUEPRINT_POINTS_MISMATCH',
+        severity: 'CRITICAL',
+        message: `원안지 표기 배점과 이원목적분류표 배점이 불일치합니다: ${detail}`,
+        relatedItems: blueprintPointMismatches.map((m) => m.itemNumber),
+      });
+    }
+  }
+
   return {
     totalItems: items.length,
     objectiveCount,
@@ -287,6 +336,7 @@ export function verifyExamMetadata(
     missingSequenceNumbers,
     missingAnswerItems,
     choiceDistribution,
+    blueprintPointMismatches,
     issues,
   };
 }

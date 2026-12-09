@@ -50,6 +50,7 @@ export interface ReAuditSingleItemParams {
   updatedTeacherAnswer: string;
   customInstruction?: string;
   cachedPageImage?: string;
+  croppedRoiBase64?: string;
   existingAlignment?: CurriculumAlignment;
   existingTeacherNote?: string;
 }
@@ -71,6 +72,9 @@ export async function runExamAuditPipeline({
     enabled: config.maskHeaderEnabled,
     topPercent: config.maskTopPercent,
     maskAllPages: config.maskAllPages,
+    footerEnabled: config.maskFooterEnabled,
+    footerBottomPercent: config.maskFooterPercent,
+    customMaskBoxes: config.customMaskBoxes,
   };
 
   // 0. 로컬 헤더 마스킹 & 페이지 이미지 생성
@@ -173,9 +177,13 @@ export async function runExamAuditPipeline({
   }
   onPageImagesReady?.(pageImages);
 
-  // 결정론적 1차 메타 검산
+  // 결정론적 1차 메타 검산 (이원목적분류표 배점 교차 검산 포함)
   const teacherAnswerMap = parseAnswerKeyText(config.answerKeyText);
-  const metaVerification = verifyExamMetadata(parsedItems, teacherAnswerMap);
+  const metaVerification = verifyExamMetadata(
+    parsedItems,
+    teacherAnswerMap,
+    config.blueprintExpectations
+  );
 
   // Stage 2: 5문항 배치 블라인드 독립 풀이 + 도표 이미지 멀티모달 + Python Code Execution 검산
   const batches = chunkArray(parsedItems, BATCH_SIZE);
@@ -403,6 +411,7 @@ export async function reAuditSingleItem({
   updatedTeacherAnswer,
   customInstruction,
   cachedPageImage,
+  croppedRoiBase64,
   existingAlignment,
   existingTeacherNote,
 }: ReAuditSingleItemParams): Promise<ExamItemAudit> {
@@ -416,6 +425,9 @@ export async function reAuditSingleItem({
       enabled: config.maskHeaderEnabled,
       topPercent: config.maskTopPercent,
       maskAllPages: config.maskAllPages,
+      footerEnabled: config.maskFooterEnabled,
+      footerBottomPercent: config.maskFooterPercent,
+      customMaskBoxes: config.customMaskBoxes,
     });
     Object.assign(pageImages, extracted);
   }
@@ -433,6 +445,7 @@ export async function reAuditSingleItem({
     {
       forceAttachPageImages: true,
       customInstruction,
+      croppedRoiBase64,
     }
   );
 
@@ -441,7 +454,7 @@ export async function reAuditSingleItem({
     ...nextAudit,
     curriculumAlignment: existingAlignment,
     teacherNote: existingTeacherNote,
-    visualImageAttached: attachedPages.includes(item.pageNumber),
+    visualImageAttached: attachedPages.includes(item.pageNumber) || Boolean(croppedRoiBase64),
     reAuditedAt: new Date().toISOString(),
     resolved: false,
   };
@@ -453,10 +466,19 @@ async function auditItemBatch(
   model: string,
   teacherAnswerMap: Record<string, string>,
   pageImages: Record<number, string>,
-  options?: { forceAttachPageImages?: boolean; customInstruction?: string },
+  options?: {
+    forceAttachPageImages?: boolean;
+    customInstruction?: string;
+    croppedRoiBase64?: string;
+  },
   onRateLimitRetry?: (attempt: number, waitMs: number) => void
 ): Promise<{ audits: ExamItemAudit[]; attachedPages: number[] }> {
-  const { input, attachedPages } = buildStage2MultimodalInput(batch, config, pageImages, options);
+  const { input, attachedPages, hasCroppedRoi } = buildStage2MultimodalInput(
+    batch,
+    config,
+    pageImages,
+    options
+  );
   const attachedSet = new Set(attachedPages);
 
   const stage2Res = await callGeminiInteraction({
@@ -506,8 +528,9 @@ async function auditItemBatch(
     return {
       ...reconciled,
       visualImageAttached:
-        attachedSet.has(item.pageNumber) &&
-        Boolean(options?.forceAttachPageImages || item.hasVisualElement),
+        hasCroppedRoi ||
+        (attachedSet.has(item.pageNumber) &&
+          Boolean(options?.forceAttachPageImages || item.hasVisualElement)),
     };
   });
 

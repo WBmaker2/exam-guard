@@ -251,17 +251,28 @@ dialog.eg-modal::backdrop {
   margin-block: 0.5rem;
 }
 
-/* A4 Print mode */
+/* A4 Official Document Print mode */
+@page {
+  size: A4 portrait;
+  margin: 15mm 13mm;
+}
+
 @media print {
   body {
     background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
-  .no-print {
+  .no-print,
+  .screen-only-workspace {
     display: none !important;
   }
-  .print-full-width {
-    width: 100% !important;
-    max-width: 100% !important;
+  .official-print-report {
     display: block !important;
+  }
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

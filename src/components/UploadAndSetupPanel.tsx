@@ -1,15 +1,19 @@
 import { useRef, useState } from 'react';
 import {
+  CheckCircle2,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   FileUp,
   KeyRound,
+  Loader2,
   Lock,
   Play,
   Shield,
   SlidersHorizontal,
   Sparkles,
   Upload,
+  X,
 } from 'lucide-react';
 import { DEFAULT_AUDIT_MODEL } from '../services/gemini/geminiClient';
 import type { ExamSetupConfig, PipelineProgress } from '../types/examAudit';
@@ -23,6 +27,9 @@ interface UploadAndSetupPanelProps {
   onSelectFile: (file: File | null) => void;
   onStartAudit: () => void;
   onLoadDemo: () => void;
+  isImportingBlueprint: boolean;
+  onImportBlueprintFile: (file: File) => void;
+  onClearBlueprintExpectations: () => void;
   progress: PipelineProgress;
   compact?: boolean;
 }
@@ -53,11 +60,15 @@ export function UploadAndSetupPanel({
   onSelectFile,
   onStartAudit,
   onLoadDemo,
+  isImportingBlueprint,
+  onImportBlueprintFile,
+  onClearBlueprintExpectations,
   progress,
   compact = false,
 }: UploadAndSetupPanelProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
+  const blueprintFileInputRef = useRef<HTMLInputElement>(null);
   const [showApiKey, setShowApiKey] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -264,6 +275,50 @@ export function UploadAndSetupPanel({
             </span>
           </div>
         )}
+
+        {/* 하단 꼬리말 마스킹 + 자유 박스 안내 */}
+        <div className="mt-3 pt-2.5 border-t border-slate-200/80 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={config.maskFooterEnabled}
+                onChange={(e) => onUpdateConfig('maskFooterEnabled', e.target.checked)}
+                data-testid="mask-footer-toggle"
+                className="h-3.5 w-3.5 rounded accent-[#1E3A5F]"
+              />
+              <span>하단 꼬리말(학교명·쪽번호 영역) 일괄 마스킹 추가</span>
+            </label>
+
+            {config.customMaskBoxes.length > 0 && (
+              <span className="rounded bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-800 tabular-nums">
+                자유 마스킹 박스 {config.customMaskBoxes.length}개 적용 중
+              </span>
+            )}
+          </div>
+
+          {config.maskFooterEnabled && (
+            <div className="flex items-center gap-3">
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+              <label htmlFor="mask-footer-slider" className="text-xs text-slate-600 shrink-0">
+                하단 가림 영역
+              </label>
+              <input
+                id="mask-footer-slider"
+                type="range"
+                min={4}
+                max={18}
+                step={1}
+                value={config.maskFooterPercent}
+                onChange={(e) => onUpdateConfig('maskFooterPercent', Number(e.target.value))}
+                className="h-1.5 flex-1 accent-[#1E3A5F]"
+              />
+              <span className="w-10 text-right text-xs font-semibold tabular-nums text-slate-800">
+                {config.maskFooterPercent}%
+              </span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* API 키 & 기본 정보 */}
@@ -384,6 +439,72 @@ export function UploadAndSetupPanel({
             className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400"
           />
         </div>
+      </div>
+
+      {/* Track 2: 이원목적분류표·정답표 파일(.hwpx/.csv/.pdf) 통합 자동 추출 바 */}
+      <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs">
+            <FileSpreadsheet className="h-4 w-4 text-[#1E3A5F]" aria-hidden="true" />
+            <span className="font-semibold text-slate-800">
+              이원목적분류표·정답표 파일 자동 추출 (.hwpx / .csv / .pdf)
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              ref={blueprintFileInputRef}
+              type="file"
+              accept=".hwpx,.csv,.tsv,.txt,application/pdf,image/png,image/jpeg"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onImportBlueprintFile(f);
+                if (blueprintFileInputRef.current) blueprintFileInputRef.current.value = '';
+              }}
+              className="sr-only"
+              data-testid="blueprint-file-input"
+            />
+            <button
+              type="button"
+              disabled={isImportingBlueprint || isRunning}
+              onClick={() => blueprintFileInputRef.current?.click()}
+              data-testid="blueprint-import-btn"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+            >
+              {isImportingBlueprint ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{isImportingBlueprint ? '추출 중...' : '분류표·정답표 불러오기'}</span>
+            </button>
+          </div>
+        </div>
+
+        {config.blueprintExpectations.length > 0 ? (
+          <div
+            data-testid="blueprint-linked-badge"
+            className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-900"
+          >
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+              분류표 {config.blueprintExpectations.length}문항 연동 완료 — 원안지 배점 vs 분류표 배점 교차 검산 활성
+            </span>
+            <button
+              type="button"
+              onClick={onClearBlueprintExpectations}
+              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-800 hover:underline"
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+              연동 해제
+            </button>
+          </div>
+        ) : (
+          <p className="mt-1.5 text-[11px] text-slate-500">
+            한글(.hwpx) 이원목적분류표나 CSV를 올리면 API 키 없이도 정답·성취기준·예정 배점을 즉시 파싱해 원안지 배점
+            불일치를 자동 검출합니다.
+          </p>
+        )}
       </div>
 
       {/* 정답표 & 이원목적분류표 입력 */}

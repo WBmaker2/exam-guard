@@ -1,14 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   DEMO_ANSWER_KEY_TEXT,
   DEMO_BLUEPRINT_TEXT,
   createDemoAuditResult,
+  createDemoBaselineAuditResult,
   generateDemoExamPdfFile,
 } from '../data/sampleAuditDemo';
+import { compareAuditSessions } from '../services/diff/sessionDiffAnalyzer';
 import { reconcileAuditWithTeacherAnswer } from '../services/gemini/answerMatcher';
 import { reAuditSingleItem, runExamAuditPipeline } from '../services/gemini/examAuditPipeline';
 import { DEFAULT_AUDIT_MODEL, deleteUploadedFile } from '../services/gemini/geminiClient';
+import { extractBlueprintFromPdfOrImage } from '../services/import/answerKeyPdfExtractor';
+import {
+  parseBlueprintHwpx,
+  parseStructuredBlueprintCsv,
+} from '../services/import/blueprintHwpxParser';
 import { normalizeItemNumber, verifyExamMetadata } from '../services/pdf/examMetaVerifier';
+import { cropPageRegionToBase64 } from '../services/pdf/pdfHeaderMasker';
 import {
   clearAllLocalSessions,
   deleteLocalSessionById,
@@ -21,9 +29,12 @@ import {
 import type {
   ApiTier,
   AuditSessionResult,
+  CustomMaskRect,
   ExamItemAudit,
   ExamSetupConfig,
+  NormalizedPdfRect,
   PipelineProgress,
+  RoiCropSelection,
   SavedLocalSessionMeta,
   UploadedRemoteFile,
 } from '../types/examAudit';
@@ -40,8 +51,12 @@ const INITIAL_CONFIG: ExamSetupConfig = {
   maskHeaderEnabled: true,
   maskTopPercent: 12,
   maskAllPages: false,
+  maskFooterEnabled: false,
+  maskFooterPercent: 7,
+  customMaskBoxes: [],
   answerKeyText: '',
   blueprintText: '',
+  blueprintExpectations: [],
 };
 
 const INITIAL_PROGRESS: PipelineProgress = {
@@ -72,15 +87,23 @@ export function useExamAudit() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [result, setResult] = useState<AuditSessionResult | null>(null);
+  const [baselineSession, setBaselineSession] = useState<AuditSessionResult | null>(null);
   const [remoteFiles, setRemoteFiles] = useState<UploadedRemoteFile[]>([]);
   const [isDeletingRemoteFiles, setIsDeletingRemoteFiles] = useState(false);
   const [reAuditingItemNumber, setReAuditingItemNumber] = useState<string | null>(null);
+  const [isImportingBlueprint, setIsImportingBlueprint] = useState(false);
+  const [activeRoiCrop, setActiveRoiCrop] = useState<RoiCropSelection | null>(null);
   const [savedSessions, setSavedSessions] = useState<SavedLocalSessionMeta[]>([]);
   const [activeLocalSessionId, setActiveLocalSessionId] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     setSavedSessions(listLocalSessions());
   }, []);
+
+  const diffReport = useMemo(() => {
+    if (!baselineSession || !result) return null;
+    return compareAuditSessions(baselineSession, result);
+  }, [baselineSession, result]);
 
   const flashNotice = useCallback((msg: string) => {
     setStatusNotice(msg);
@@ -99,6 +122,7 @@ export function useExamAudit() {
   const selectExamFile = useCallback((file: File | null) => {
     setSelectedFile(file);
     setPageImages({});
+    setActiveRoiCrop(null);
     setCurrentPdfPage(1);
     setErrorMessage(null);
     if (file) {
@@ -107,6 +131,161 @@ export function useExamAudit() {
         examTitle: prev.examTitle || file.name.replace(/\.[^.]+$/, ''),
       }));
     }
+  }, []);
+
+  // Track 3: PDF 캔버스 자유 마스킹 박스 관리
+  const addCustomMaskBox = useCallback(
+    (rect: NormalizedPdfRect, page: number | 'all', label = '사용자 보안 마스킹') => {
+      const box: CustomMaskRect = {
+        id: `mask_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        page,
+        label,
+        ...rect,
+      };
+      setConfig((prev) => ({
+        ...prev,
+        customMaskBoxes: [...prev.customMaskBoxes, box],
+      }));
+      flashNotice(
+        page === 'all'
+          ? '모든 페이지에 적용되는 자유 보안 마스킹 영역을 추가했습니다.'
+          : `${page}쪽에 적용되는 자유 보안 마스킹 영역을 추가했습니다.`
+      );
+    },
+    [flashNotice]
+  );
+
+  const removeCustomMaskBox = useCallback((id: string) => {
+    setConfig((prev) => ({
+      ...prev,
+      customMaskBoxes: prev.customMaskBoxes.filter((b) => b.id !== id),
+    }));
+  }, []);
+
+  const toggleCustomMaskScope = useCallback((id: string, currentPage: number) => {
+    setConfig((prev) => ({
+      ...prev,
+      customMaskBoxes: prev.customMaskBoxes.map((b) =>
+        b.id === id ? { ...b, page: b.page === 'all' ? currentPage : 'all' } : b
+      ),
+    }));
+  }, []);
+
+  // Track 3: 도표/그래프 고해상도 수동 크롭(ROI) 캡처
+  const captureRoiCrop = useCallback(
+    async (pageNumber: number, rect: NormalizedPdfRect) => {
+      if (!selectedFile) {
+        setErrorMessage('크롭할 원안지 PDF 또는 이미지가 로드되어 있지 않습니다.');
+        return;
+      }
+      setErrorMessage(null);
+      try {
+        const { previewDataUrl, base64Jpeg } = await cropPageRegionToBase64(
+          selectedFile,
+          pageNumber,
+          rect,
+          {
+            enabled: config.maskHeaderEnabled,
+            topPercent: config.maskTopPercent,
+            maskAllPages: config.maskAllPages,
+            footerEnabled: config.maskFooterEnabled,
+            footerBottomPercent: config.maskFooterPercent,
+            customMaskBoxes: config.customMaskBoxes,
+          }
+        );
+        setActiveRoiCrop({
+          pageNumber,
+          rect,
+          previewDataUrl,
+          base64Jpeg,
+        });
+        flashNotice(
+          `${pageNumber}쪽 도표·그래프 영역(고해상도 ROI)이 캡처되었습니다. 문항 카드의 [정답 수정 · 재검산]에서 바로 첨부할 수 있습니다.`
+        );
+      } catch (err) {
+        setErrorMessage(
+          `도표 영역 크롭 실패: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    },
+    [selectedFile, config, flashNotice]
+  );
+
+  const clearRoiCrop = useCallback(() => {
+    setActiveRoiCrop(null);
+  }, []);
+
+  // Track 2: 이원목적분류표·정답표 파일(.hwpx / .csv / .pdf / 이미지) 통합 자동 추출 & 배점 교차 검산
+  const importBlueprintFile = useCallback(
+    async (file: File) => {
+      setErrorMessage(null);
+      setIsImportingBlueprint(true);
+      try {
+        const lower = file.name.toLowerCase();
+        let imported;
+        if (lower.endsWith('.hwpx')) {
+          const buf = await file.arrayBuffer();
+          imported = await parseBlueprintHwpx(buf);
+        } else if (
+          lower.endsWith('.csv') ||
+          lower.endsWith('.tsv') ||
+          lower.endsWith('.txt') ||
+          file.type.startsWith('text/')
+        ) {
+          const text = await file.text();
+          imported = parseStructuredBlueprintCsv(text);
+        } else if (lower.endsWith('.pdf') || file.type === 'application/pdf' || file.type.startsWith('image/')) {
+          imported = await extractBlueprintFromPdfOrImage(file, config.apiKey, config.model);
+        } else {
+          throw new Error('지원하지 않는 파일 형식입니다. (.hwpx, .csv, .tsv, .pdf, 이미지 지원)');
+        }
+
+        setConfig((prev) => ({
+          ...prev,
+          answerKeyText: imported.generatedAnswerKeyText || prev.answerKeyText,
+          blueprintText: imported.generatedBlueprintText || prev.blueprintText,
+          blueprintExpectations: imported.expectations,
+        }));
+
+        // 이미 검토 결과가 로드된 상태라면 즉시 원안지 배점 vs 분류표 배점 교차 검산 갱신!
+        setResult((prev) => {
+          if (!prev) return prev;
+          const nextMeta = verifyExamMetadata(
+            prev.parsedItems,
+            rebuildTeacherAnswerMap(prev.audits),
+            imported.expectations
+          );
+          return {
+            ...prev,
+            metaVerification: nextMeta,
+          };
+        });
+
+        flashNotice(
+          `${imported.sourceKind.toUpperCase()} 파일에서 ${imported.expectations.length}문항(${imported.detectedColumns.join(
+            '·'
+          )})을 자동 추출하여 배점 교차 검산에 연동했습니다.`
+        );
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : '이원목적분류표·정답표 파싱 중 오류가 발생했습니다.'
+        );
+      } finally {
+        setIsImportingBlueprint(false);
+      }
+    },
+    [config.apiKey, config.model, flashNotice]
+  );
+
+  const clearBlueprintExpectations = useCallback(() => {
+    setConfig((prev) => ({ ...prev, blueprintExpectations: [] }));
+    setResult((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        metaVerification: verifyExamMetadata(prev.parsedItems, rebuildTeacherAnswerMap(prev.audits)),
+      };
+    });
   }, []);
 
   const startAudit = useCallback(async () => {
@@ -160,6 +339,8 @@ export function useExamAudit() {
     setErrorMessage(null);
     setStatusNotice(null);
     setActiveLocalSessionId(undefined);
+    setBaselineSession(null);
+    setActiveRoiCrop(null);
     const demoPdf = await generateDemoExamPdfFile();
     const demoResult = createDemoAuditResult();
     setSelectedFile(demoPdf);
@@ -182,6 +363,44 @@ export function useExamAudit() {
       message: '샘플 모의 원안지 검토 결과(10문항 · 결함 4건 + 배점 98점)가 로드되었습니다.',
       percent: 100,
     });
+  }, []);
+
+  // Track 1: 1차 ↔ 2차 버전 비교(Diff) 기준선 관리
+  const loadBaselineSessionFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = parseSessionFromJson(text);
+        setBaselineSession(parsed);
+        flashNotice(`1차 기준선("${parsed.examTitle}")과 현재 검토 결과를 비교 분석했습니다.`);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : '1차 기준선 파일을 불러오지 못했습니다.');
+      }
+    },
+    [flashNotice]
+  );
+
+  const selectLocalBaselineSession = useCallback(
+    (id: string) => {
+      const loaded = loadLocalSessionById(id);
+      if (!loaded) {
+        setErrorMessage('선택한 로컬 세션을 기준선으로 불러오지 못했습니다.');
+        return;
+      }
+      setBaselineSession(loaded);
+      flashNotice(`로컬 기록("${loaded.examTitle}")을 1차 기준선으로 비교 분석했습니다.`);
+    },
+    [flashNotice]
+  );
+
+  const loadDemoBaseline = useCallback(() => {
+    const demoBaseline = createDemoBaselineAuditResult();
+    setBaselineSession(demoBaseline);
+    flashNotice('데모 1차 원안지 기준선을 불러와 현재 2차 검토 결과와 비교했습니다.');
+  }, [flashNotice]);
+
+  const clearBaselineSession = useCallback(() => {
+    setBaselineSession(null);
   }, []);
 
   const toggleItemResolved = useCallback((itemNumber: string) => {
@@ -208,9 +427,6 @@ export function useExamAudit() {
     });
   }, []);
 
-  /**
-   * API 호출 없이 출제자 정답 수정본과 기존 AI 독립 풀이 정답을 즉시 결정론적 재대조합니다.
-   */
   const reconcileTeacherAnswerLocally = useCallback(
     (itemNumber: string, updatedTeacherAnswer: string) => {
       setResult((prev) => {
@@ -221,7 +437,6 @@ export function useExamAudit() {
         const existingAudit = prev.audits.find((a) => a.itemNumber === itemNumber);
         if (!parsedItem || !existingAudit) return prev;
 
-        // 기존 불일치 이슈만 제거하고 나머지 발문/오탈자/도표 이슈는 보존한 뒤 새 정답으로 재판정
         const nonMismatchIssues = existingAudit.issues.filter(
           (iss) => iss.category !== '정답 없음/불일치'
         );
@@ -261,7 +476,11 @@ export function useExamAudit() {
             : a
         );
 
-        const nextMeta = verifyExamMetadata(prev.parsedItems, rebuildTeacherAnswerMap(nextAudits));
+        const nextMeta = verifyExamMetadata(
+          prev.parsedItems,
+          rebuildTeacherAnswerMap(nextAudits),
+          config.blueprintExpectations
+        );
         return {
           ...prev,
           audits: nextAudits,
@@ -270,18 +489,20 @@ export function useExamAudit() {
       });
       flashNotice(`${itemNumber}번 문항의 출제자 정답을 즉시 재대조하여 배점·정답 통계를 갱신했습니다.`);
     },
-    [flashNotice]
+    [config.blueprintExpectations, flashNotice]
   );
 
-  /**
-   * 특정 1개 문항만 Gemini thinking_level="high" + code_execution + 해당 쪽 마스킹 이미지로 정밀 재검산합니다.
-   */
   const reAuditItemWithAi = useCallback(
-    async (itemNumber: string, updatedTeacherAnswer: string, customInstruction?: string) => {
+    async (
+      itemNumber: string,
+      updatedTeacherAnswer: string,
+      customInstruction?: string,
+      useRoiCrop = true
+    ) => {
       if (!result) return;
       if (!config.apiKey.trim()) {
         setErrorMessage(
-          'AI 정밀 재검산을 실행하려면 상단 [원안지·정답표 설정]에서 Google AI Studio API 키를 입력해 주세요. (정답표 수정만 반영하려면 [정답표만 즉시 재대조]를 사용하세요.)'
+          'AI 정밀 재검산을 실행하려면 상단 [설정]에서 Google AI Studio API 키를 입력해 주세요. (정답표 수정만 반영하려면 [정답표만 즉시 재대조]를 사용하세요.)'
         );
         return;
       }
@@ -296,6 +517,7 @@ export function useExamAudit() {
       setReAuditingItemNumber(itemNumber);
 
       try {
+        const roiBase64 = useRoiCrop && activeRoiCrop ? activeRoiCrop.base64Jpeg : undefined;
         const updatedAudit = await reAuditSingleItem({
           item: parsedItem,
           file: selectedFile,
@@ -303,6 +525,7 @@ export function useExamAudit() {
           updatedTeacherAnswer,
           customInstruction,
           cachedPageImage: pageImages[parsedItem.pageNumber],
+          croppedRoiBase64: roiBase64,
           existingAlignment: existingAudit.curriculumAlignment,
           existingTeacherNote: existingAudit.teacherNote,
         });
@@ -312,7 +535,11 @@ export function useExamAudit() {
           const nextAudits = prev.audits.map((a) =>
             a.itemNumber === itemNumber ? updatedAudit : a
           );
-          const nextMeta = verifyExamMetadata(prev.parsedItems, rebuildTeacherAnswerMap(nextAudits));
+          const nextMeta = verifyExamMetadata(
+            prev.parsedItems,
+            rebuildTeacherAnswerMap(nextAudits),
+            config.blueprintExpectations
+          );
           const nextVisualPages = updatedAudit.visualImageAttached
             ? Array.from(new Set([...(prev.visualVerifiedPages ?? []), parsedItem.pageNumber])).sort(
                 (a, b) => a - b
@@ -327,7 +554,11 @@ export function useExamAudit() {
         });
         flashNotice(
           `${itemNumber}번 문항 AI 정밀 재검산이 완료되었습니다.${
-            updatedAudit.visualImageAttached ? ' (해당 쪽 마스킹 이미지 대조 포함)' : ''
+            roiBase64
+              ? ' (고해상도 수동 크롭 도표 이미지 첨부)'
+              : updatedAudit.visualImageAttached
+                ? ' (해당 쪽 마스킹 이미지 대조 포함)'
+                : ''
           }`
         );
       } catch (err) {
@@ -338,7 +569,7 @@ export function useExamAudit() {
         setReAuditingItemNumber(null);
       }
     },
-    [result, config, selectedFile, pageImages, flashNotice]
+    [result, config, selectedFile, pageImages, activeRoiCrop, flashNotice]
   );
 
   // 세션 저장 / 복원 (API 키 절대 미저장)
@@ -465,6 +696,8 @@ export function useExamAudit() {
 
   const resetSession = useCallback(() => {
     setResult(null);
+    setBaselineSession(null);
+    setActiveRoiCrop(null);
     setActiveLocalSessionId(undefined);
     setHighlightedItemNumber(null);
     setErrorMessage(null);
@@ -490,12 +723,26 @@ export function useExamAudit() {
     statusNotice,
     setStatusNotice,
     result,
+    diffReport,
     remoteFiles,
     isDeletingRemoteFiles,
     reAuditingItemNumber,
+    isImportingBlueprint,
+    activeRoiCrop,
     savedSessions,
     startAudit,
     loadDemoSession,
+    addCustomMaskBox,
+    removeCustomMaskBox,
+    toggleCustomMaskScope,
+    captureRoiCrop,
+    clearRoiCrop,
+    importBlueprintFile,
+    clearBlueprintExpectations,
+    loadBaselineSessionFile,
+    selectLocalBaselineSession,
+    loadDemoBaseline,
+    clearBaselineSession,
     toggleItemResolved,
     updateItemTeacherNote,
     reconcileTeacherAnswerLocally,

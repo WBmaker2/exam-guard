@@ -112,10 +112,27 @@ export interface MetaVerificationIssue {
     | 'MISSING_ITEM_NUMBER'
     | 'MISSING_TEACHER_ANSWER'
     | 'ANSWER_BIAS_WARNING'
-    | 'INVALID_POINTS';
+    | 'INVALID_POINTS'
+    | 'BLUEPRINT_POINTS_MISMATCH'
+    | 'BLUEPRINT_ITEM_COUNT_MISMATCH';
   severity: 'CRITICAL' | 'WARNING' | 'INFO';
   message: string;
   relatedItems: string[];
+}
+
+export interface BlueprintItemExpectation {
+  itemNumber: string;
+  expectedPoints?: number;
+  expectedAnswer?: string;
+  unitName?: string;
+  standardCode?: string;
+  expectedDifficulty?: DifficultyLevel;
+}
+
+export interface BlueprintPointMismatch {
+  itemNumber: string;
+  examPoints: number;
+  blueprintPoints: number;
 }
 
 export interface AnswerChoiceDistribution {
@@ -138,7 +155,28 @@ export interface ExamMetaVerification {
   missingSequenceNumbers: number[];
   missingAnswerItems: string[];
   choiceDistribution: AnswerChoiceDistribution[];
+  blueprintPointMismatches?: BlueprintPointMismatch[];
   issues: MetaVerificationIssue[];
+}
+
+export interface NormalizedPdfRect {
+  x: number; // 0..1
+  y: number; // 0..1
+  width: number; // 0..1
+  height: number; // 0..1
+}
+
+export interface CustomMaskRect extends NormalizedPdfRect {
+  id: string;
+  page: number | 'all';
+  label: string;
+}
+
+export interface RoiCropSelection {
+  pageNumber: number;
+  rect: NormalizedPdfRect;
+  previewDataUrl: string;
+  base64Jpeg: string;
 }
 
 export interface ExamSetupConfig {
@@ -153,8 +191,54 @@ export interface ExamSetupConfig {
   maskHeaderEnabled: boolean;
   maskTopPercent: number; // 5 ~ 30%
   maskAllPages: boolean;
+  maskFooterEnabled: boolean;
+  maskFooterPercent: number; // 4 ~ 20%
+  customMaskBoxes: CustomMaskRect[];
   answerKeyText: string; // "1: 3\n2: 5\n서술형 1: x=2" 또는 CSV
   blueprintText: string; // 이원목적분류표 / 성취기준 텍스트
+  blueprintExpectations: BlueprintItemExpectation[];
+}
+
+export type ItemDiffStatus =
+  | 'RESOLVED'
+  | 'PERSISTING'
+  | 'NEW_ISSUE'
+  | 'REGRESSED'
+  | 'IMPROVED'
+  | 'UNCHANGED_PASS';
+
+export interface ItemDiffEntry {
+  itemNumber: string;
+  pageNumber: number;
+  status: ItemDiffStatus;
+  beforeSeverity: AuditSeverity | null;
+  afterSeverity: AuditSeverity | null;
+  beforePoints: number | null;
+  afterPoints: number | null;
+  beforeTeacherAnswer: string;
+  afterTeacherAnswer: string;
+  resolvedIssues: string[];
+  persistingIssues: string[];
+  newIssues: string[];
+}
+
+export interface SessionDiffReport {
+  baselineTitle: string;
+  baselineAuditedAt: string;
+  currentTitle: string;
+  currentAuditedAt: string;
+  summary: {
+    resolvedCount: number;
+    persistingCount: number;
+    newIssueCount: number;
+    regressedCount: number;
+    improvedCount: number;
+    scoreBefore: number;
+    scoreAfter: number;
+    criticalBefore: number;
+    criticalAfter: number;
+  };
+  entries: ItemDiffEntry[];
 }
 
 export type PipelineStage =

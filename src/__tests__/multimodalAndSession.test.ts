@@ -85,6 +85,22 @@ describe('Stage 2 도표·그림 멀티모달 입력 구성 (buildStage2Multimod
     const firstText = String((res.input as Array<{ text?: string }>)[0]?.text ?? '');
     expect(firstText).toContain('단서 조건 x > 0 누락 여부를 집중 점검해줘');
   });
+
+  it('수동 크롭 도표(croppedRoiBase64)가 전달되면 고해상도 ROI 이미지를 최우선 블록으로 첨부한다', () => {
+    const res = buildStage2MultimodalInput(
+      [VISUAL_ITEM_P2],
+      { subject: '수학Ⅰ', grade: '고2' },
+      { 2: 'B64_FULL_PAGE_2' },
+      { croppedRoiBase64: 'B64_CROPPED_GRAPH_ROI' }
+    );
+
+    expect(res.hasCroppedRoi).toBe(true);
+    const blocks = res.input as Array<{ type: string; data?: string }>;
+    const images = blocks.filter((b) => b.type === 'image');
+    expect(images).toHaveLength(2);
+    expect(images[0].data).toBe('B64_CROPPED_GRAPH_ROI');
+    expect(images[1].data).toBe('B64_FULL_PAGE_2');
+  });
 });
 
 describe('sessionStorageService (검토 세션 저장·복원 및 보안)', () => {
