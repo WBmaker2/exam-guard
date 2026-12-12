@@ -1,5 +1,7 @@
 export type ApiTier = 'free' | 'paid' | 'institutional';
 
+export type SubjectProfileId = 'stem' | 'korean' | 'english' | 'social' | 'general';
+
 export type ItemType = '객관식' | '단답형' | '서술형';
 
 export type AuditSeverity = 'CRITICAL' | 'WARNING' | 'INFO' | 'PASS';
@@ -49,6 +51,14 @@ export interface CurriculumAlignment {
   estimatedDifficulty: DifficultyLevel;
 }
 
+export interface DoubleCheckResult {
+  modelUsed: string;
+  verdict: 'CONFIRMED' | 'POSSIBLE_FALSE_POSITIVE' | 'NEEDS_TEACHER_REVIEW';
+  aiDerivedAnswers: string[];
+  summary: string;
+  checkedAt: string;
+}
+
 export interface ExamItemAudit {
   itemNumber: string;
   pageNumber: number;
@@ -67,6 +77,7 @@ export interface ExamItemAudit {
   teacherNote?: string; // 교차 검토 교사 수정 메모
   visualImageAttached?: boolean; // Stage 2에서 마스킹된 도표·그림 페이지 이미지를 직접 첨부해 검산했는지 여부
   reAuditedAt?: string; // 단일 문항 정밀 재검산 시각 (ISO)
+  doubleCheck?: DoubleCheckResult; // CRITICAL 2차 상위 모델 더블체크 결과
 }
 
 export interface BlueprintUnitSummary {
@@ -88,6 +99,14 @@ export interface OutOfScopeAlert {
   suggestion: string;
 }
 
+export interface ClueingAlert {
+  sourceItemNumber: string;
+  targetItemNumber: string;
+  severity: 'CRITICAL' | 'WARNING';
+  leakedConcept: string;
+  suggestion: string;
+}
+
 export interface BlueprintReport {
   overallComment: string;
   curriculumComplianceScore: number; // 0~100
@@ -103,6 +122,37 @@ export interface BlueprintReport {
   unitSummaries: BlueprintUnitSummary[];
   outOfScopeAlerts: OutOfScopeAlert[];
   missingStandards: string[];
+  clueingAlerts?: ClueingAlert[]; // 시험지 내 문항 간 단서 누설(Clueing) 교차 탐지
+}
+
+export interface SimulatedStudentResponse {
+  persona: '모범 답안' | '부분점수 경계 답안' | '예상 오답/표기 실수';
+  sampleAnswer: string;
+  awardedPointsRange: string; // 예: "6~8점 (채점자 편차 2점)"
+  ambiguityNote: string;
+}
+
+export interface RubricItemAudit {
+  itemNumber: string;
+  maxPoints: number;
+  ambiguityRisk: 'HIGH' | 'MEDIUM' | 'LOW';
+  pointsBreakdownValid: boolean;
+  findings: string[];
+  suggestedRubricFix: string;
+  simulatedResponses: SimulatedStudentResponse[];
+}
+
+export interface RubricAuditReport {
+  overallSummary: string;
+  interRaterReliabilityScore: number; // 0~100 채점자 간 신뢰도 추정 점수
+  itemAudits: RubricItemAudit[];
+}
+
+export interface PdfItemPin {
+  itemNumber: string;
+  pageNumber: number;
+  x: number; // 0..1
+  y: number; // 0..1
 }
 
 export interface MetaVerificationIssue {
@@ -182,12 +232,14 @@ export interface RoiCropSelection {
 export interface ExamSetupConfig {
   examTitle: string;
   subject: string;
+  subjectProfile: SubjectProfileId;
   grade: string;
   reviewerName: string;
   authorName: string;
   apiKey: string;
   apiTier: ApiTier;
   model: string;
+  autoDoubleCheckCritical: boolean;
   maskHeaderEnabled: boolean;
   maskTopPercent: number; // 5 ~ 30%
   maskAllPages: boolean;
@@ -196,6 +248,7 @@ export interface ExamSetupConfig {
   customMaskBoxes: CustomMaskRect[];
   answerKeyText: string; // "1: 3\n2: 5\n서술형 1: x=2" 또는 CSV
   blueprintText: string; // 이원목적분류표 / 성취기준 텍스트
+  rubricText: string; // 서술형·논술형 채점기준표 텍스트
   blueprintExpectations: BlueprintItemExpectation[];
 }
 
@@ -248,7 +301,10 @@ export type PipelineStage =
   | 'stage1_parsing'
   | 'stage2_auditing'
   | 'stage3_blueprint'
+  | 'stage4_rubric'
+  | 'double_checking'
   | 'completed'
+  | 'aborted'
   | 'error';
 
 export interface PipelineProgress {
@@ -270,6 +326,7 @@ export interface UploadedRemoteFile {
 export interface AuditSessionResult {
   examTitle: string;
   subject: string;
+  subjectProfile?: SubjectProfileId;
   grade: string;
   reviewerName: string;
   authorName: string;
@@ -279,7 +336,10 @@ export interface AuditSessionResult {
   audits: ExamItemAudit[];
   metaVerification: ExamMetaVerification;
   blueprintReport: BlueprintReport | null;
+  rubricAuditReport?: RubricAuditReport | null;
   visualVerifiedPages?: number[];
+  sourceFormat?: 'pdf' | 'image' | 'hwpx';
+  isPartial?: boolean;
   isDemoData?: boolean;
 }
 

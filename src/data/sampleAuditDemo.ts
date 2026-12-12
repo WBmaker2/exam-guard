@@ -20,6 +20,16 @@ export const DEMO_BLUEPRINT_TEXT = `[12수Ⅰ01-01] 거듭제곱과 거듭제곱
 [12수Ⅰ02-02] 삼각함수의 뜻을 알고, 사인·코사인·탄젠트함수의 그래프를 그릴 수 있다.
 [12수Ⅰ03-01] 수열의 뜻을 알고 등차·등비수열의 일반항과 합을 구할 수 있다.`;
 
+export const DEMO_RUBRIC_TEXT = `[서술형 1] (10점)
+- 일반항 a_n = 2^n 도출: 4점
+- 분모·분자를 3^n으로 적절히 변형: 3점
+- 극한값 1/3 정확히 서술: 3점
+
+[서술형 2] (10점)
+- t = 2^x 치환 후 이차방정식 작성: 4점
+- 두 실근 x=1, x=2 구하기: 4점
+- 합 3 제시: 2점`;
+
 const DEMO_PARSED_ITEMS: ParsedExamItem[] = [
   {
     itemNumber: '1',
@@ -248,6 +258,14 @@ print("해:", sols, "정답 일치 보기:", matches)
           matchedStandard: '[12수Ⅰ01-03] 로그의 뜻과 성질',
           outOfScopeRisk: false,
           estimatedDifficulty: '중',
+        },
+        doubleCheck: {
+          modelUsed: 'gemini-4-hydrogen (데모 더블체크)',
+          verdict: 'CONFIRMED',
+          aiDerivedAnswers: ['2', '4'],
+          summary:
+            '2차 상위 모델 교차 검증에서도 $x=5$와 $\\log_2 32 = 5$가 완전히 동치임이 재확인되었습니다. 인쇄 전 보기 ④ 교체가 필수입니다.',
+          checkedAt: new Date().toISOString(),
         },
         resolved: false,
       },
@@ -547,7 +565,98 @@ print("발문 기준:", 2 + 2 + 1, "그래프 눈금 기준:", 2.5 + 2 + 1.5)
         },
       ],
       missingStandards: ['[12수Ⅰ02-01] 일반각과 호도법의 뜻을 안다.'],
+      clueingAlerts: [
+        {
+          sourceItemNumber: '3',
+          targetItemNumber: '4',
+          severity: 'WARNING',
+          leakedConcept:
+            '3번 문항의 로그 차($\\log_3 18 - \\log_3 2$) 연산 구조가 바로 이어지는 4번 로그방정식의 합 공식을 직접 연상시키는 단서로 작용할 수 있습니다.',
+          suggestion: '3번과 4번 사이에 지수함수 문항(5번)을 배치해 연속 단서 노출을 완화하십시오.',
+        },
+      ],
     },
+    rubricAuditReport: {
+      overallSummary:
+        '서술형 2문항의 단계별 배점 합계는 모두 10점으로 일치하나, 서술형 1번의 "적절히 변형(3점)" 표현이 추상적이며 서술형 2번에서 치환 조건($t > 0$) 미기재 및 근과 계수의 관계 대체 풀이 인정 기준이 빠져 채점자 간 편차(최대 2점)가 발생할 수 있습니다.',
+      interRaterReliabilityScore: 74,
+      itemAudits: [
+        {
+          itemNumber: '서술형 1',
+          maxPoints: 10,
+          ambiguityRisk: 'HIGH',
+          pointsBreakdownValid: true,
+          findings: [
+            '"분모·분자를 $3^n$으로 적절히 변형(3점)"의 "적절히" 기준이 모호해 직관적 최고차항 비교만 적은 답안의 부분점수 부여 여부가 불분명합니다.',
+            '단순 계산 실수로 최종 답만 틀린 경우 감점 폭이 명시되지 않았습니다.',
+          ],
+          suggestedRubricFix:
+            '"분모·분자를 $3^n$으로 나눈 식 $\\frac{2(2/3)^n + 1}{3 - (2/3)^n}$ 명시 시 3점, $(2/3)^n \\to 0$ 서술 누락 시 1점 감점"으로 정량 기준을 명시하십시오.',
+          simulatedResponses: [
+            {
+              persona: '모범 답안',
+              sampleAnswer:
+                '$a_n = 2^n$을 구하고 분모·분자를 $3^n$으로 나누어 $\\lim (2/3)^n = 0$임을 밝힌 뒤 $1/3$ 도출',
+              awardedPointsRange: '10점 (편차 0점)',
+              ambiguityNote: '모든 채점 요소가 명확히 충족됨.',
+            },
+            {
+              persona: '부분점수 경계 답안',
+              sampleAnswer:
+                '$a_n = 2^n$을 적고 "$3^n$이 $2^n$보다 훨씬 빠르게 커지므로 계수 비 $1/3$"이라고만 서술',
+              awardedPointsRange: '7~10점 (채점자 편차 3점)',
+              ambiguityNote:
+                '직관적 우세항 비교를 "적절한 변형"으로 인정할지 여부에 따라 교사 간 3점 편차 발생.',
+            },
+            {
+              persona: '예상 오답/표기 실수',
+              sampleAnswer:
+                '$a_n = 2^{n-1}$로 잘못 구해 분모·분자를 $3^n$으로 나눈 뒤 최종 답 $1/3$ 도출',
+              awardedPointsRange: '3~6점 (채점자 편차 3점)',
+              ambiguityNote:
+                '오답 일반항에서도 극한값이 우연히 $1/3$로 같아지는 함정이 있어 연쇄 감점 기준 명시 필수.',
+            },
+          ],
+        },
+        {
+          itemNumber: '서술형 2',
+          maxPoints: 10,
+          ambiguityRisk: 'MEDIUM',
+          pointsBreakdownValid: true,
+          findings: [
+            '치환 $t = 2^x$에서 $t > 0$ 범위 조건 미기재 시 감점 여부(0점 vs -1점)가 누락되었습니다.',
+            '근을 직접 구하지 않고 근과 계수의 관계($2^{x_1} \\cdot 2^{x_2} = 8 \\Rightarrow x_1 + x_2 = 3$)로 푼 대체 풀이 만점 인정 여부가 명시되지 않았습니다.',
+          ],
+          suggestedRubricFix:
+            '"치환 조건 $t>0$ 누락 시 감점 없음(또는 1점 감점) 통일, 근과 계수의 관계($2^{x_1+x_2}=8$) 대체 풀이 만점(10점) 인정" 조항을 추가하십시오.',
+          simulatedResponses: [
+            {
+              persona: '모범 답안',
+              sampleAnswer:
+                '$t=2^x (t>0)$로 치환하여 $(t-2)(t-4)=0$, $x=1$ 또는 $x=2$이므로 합은 $3$',
+              awardedPointsRange: '10점 (편차 0점)',
+              ambiguityNote: '채점 기준과 완전 일치.',
+            },
+            {
+              persona: '부분점수 경계 답안',
+              sampleAnswer:
+                '$t^2 - 6t + 8 = 0$에서 두 근의 곱 $2^{x_1} \\cdot 2^{x_2} = 8 = 2^3$이므로 $x_1 + x_2 = 3$으로 바로 도출',
+              awardedPointsRange: '6~10점 (채점자 편차 4점)',
+              ambiguityNote:
+                '수학적으로 완벽한 대체 풀이이나, 루브릭이 "$x=1, x=2$ 구하기(4점)"를 강제해 이의제기 위험 매우 높음.',
+            },
+            {
+              persona: '예상 오답/표기 실수',
+              sampleAnswer: '$t=2, 4$를 구한 뒤 실근의 합을 $2+4=6$으로 착각하여 기재',
+              awardedPointsRange: '4~5점 (채점자 편차 1점)',
+              ambiguityNote: '치환 방정식 풀이까지만 부분점수 4점 인정 기준 명확화 필요.',
+            },
+          ],
+        },
+      ],
+    },
+    subjectProfile: 'stem',
+    sourceFormat: 'pdf',
   };
 }
 

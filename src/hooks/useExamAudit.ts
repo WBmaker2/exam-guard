@@ -1,22 +1,33 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEMO_ANSWER_KEY_TEXT,
   DEMO_BLUEPRINT_TEXT,
+  DEMO_RUBRIC_TEXT,
   createDemoAuditResult,
   createDemoBaselineAuditResult,
   generateDemoExamPdfFile,
 } from '../data/sampleAuditDemo';
 import { compareAuditSessions } from '../services/diff/sessionDiffAnalyzer';
 import { reconcileAuditWithTeacherAnswer } from '../services/gemini/answerMatcher';
-import { reAuditSingleItem, runExamAuditPipeline } from '../services/gemini/examAuditPipeline';
-import { DEFAULT_AUDIT_MODEL, deleteUploadedFile } from '../services/gemini/geminiClient';
+import {
+  doubleCheckCriticalItem,
+  reAuditSingleItem,
+  runExamAuditPipeline,
+} from '../services/gemini/examAuditPipeline';
+import { DEFAULT_AUDIT_MODEL, deleteUploadedFile, isAbortError } from '../services/gemini/geminiClient';
 import { extractBlueprintFromPdfOrImage } from '../services/import/answerKeyPdfExtractor';
 import {
   parseBlueprintHwpx,
   parseStructuredBlueprintCsv,
 } from '../services/import/blueprintHwpxParser';
+import { parseExamDraftHwpx } from '../services/import/hwpxExamParser';
 import { normalizeItemNumber, verifyExamMetadata } from '../services/pdf/examMetaVerifier';
 import { cropPageRegionToBase64 } from '../services/pdf/pdfHeaderMasker';
+import {
+  decryptSessionFromEnvelope,
+  downloadEncryptedSession,
+  isEncryptedSessionText,
+} from '../services/storage/encryptedSessionService';
 import {
   clearAllLocalSessions,
   deleteLocalSessionById,
@@ -33,6 +44,7 @@ import type {
   ExamItemAudit,
   ExamSetupConfig,
   NormalizedPdfRect,
+  ParsedExamItem,
   PipelineProgress,
   RoiCropSelection,
   SavedLocalSessionMeta,
@@ -42,12 +54,14 @@ import type {
 const INITIAL_CONFIG: ExamSetupConfig = {
   examTitle: '',
   subject: '수학',
+  subjectProfile: 'stem',
   grade: '고등학교 2학년',
   reviewerName: '',
   authorName: '',
   apiKey: '',
   apiTier: 'free',
   model: DEFAULT_AUDIT_MODEL,
+  autoDoubleCheckCritical: false,
   maskHeaderEnabled: true,
   maskTopPercent: 12,
   maskAllPages: false,
@@ -56,12 +70,13 @@ const INITIAL_CONFIG: ExamSetupConfig = {
   customMaskBoxes: [],
   answerKeyText: '',
   blueprintText: '',
+  rubricText: '',
   blueprintExpectations: [],
 };
 
 const INITIAL_PROGRESS: PipelineProgress = {
   stage: 'idle',
-  message: '원안지 PDF 또는 이미지를 업로드하고 검토를 시작하세요.',
+  message: '원안지 PDF, 이미지 또는 한글(.hwpx) 파일을 업로드하고 검토를 시작하세요.',
   percent: 0,
 };
 
@@ -76,10 +91,13 @@ function rebuildTeacherAnswerMap(audits: ExamItemAudit[]): Record<string, string
 }
 
 export function useExamAudit() {
+  const abortControllerRef = useRef<AbortController | null>(null);
+
   const [securityAccepted, setSecurityAccepted] = useState(false);
   const [securityModalOpen, setSecurityModalOpen] = useState(true);
   const [config, setConfig] = useState<ExamSetupConfig>(INITIAL_CONFIG);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [hwpxPreviewItems, setHwpxPreviewItems] = useState<ParsedExamItem[]>([]);
   const [pageImages, setPageImages] = useState<Record<number, string>>({});
   const [currentPdfPage, setCurrentPdfPage] = useState<number>(1);
   const [highlightedItemNumber, setHighlightedItemNumber] = useState<string | null>(null);
@@ -91,10 +109,19 @@ export function useExamAudit() {
   const [remoteFiles, setRemoteFiles] = useState<UploadedRemoteFile[]>([]);
   const [isDeletingRemoteFiles, setIsDeletingRemoteFiles] = useState(false);
   const [reAuditingItemNumber, setReAuditingItemNumber] = useState<string | null>(null);
+  const [doubleCheckingItemNumber, setDoubleCheckingItemNumber] = useState<string | null>(null);
   const [isImportingBlueprint, setIsImportingBlueprint] = useState(false);
   const [activeRoiCrop, setActiveRoiCrop] = useState<RoiCropSelection | null>(null);
   const [savedSessions, setSavedSessions] = useState<SavedLocalSessionMeta[]>([]);
   const [activeLocalSessionId, setActiveLocalSessionId] = useState<string | undefined>(undefined);
+
+  // 암호화 세션 모달 상태
+  const [passphraseModalMode, setPassphraseModalMode] = useState<'encrypt' | 'decrypt' | null>(null);
+  const [pendingEncryptedPayload, setPendingEncryptedPayload] = useState<{
+    fileName: string;
+    text: string;
+  } | null>(null);
+  const [passphraseError, setPassphraseError] = useState<string | null>(null);
 
   useEffect(() => {
     setSavedSessions(listLocalSessions());
@@ -119,21 +146,46 @@ export function useExamAudit() {
     setConfig((prev) => ({ ...prev, [key]: value }));
   }, []);
 
-  const selectExamFile = useCallback((file: File | null) => {
-    setSelectedFile(file);
-    setPageImages({});
-    setActiveRoiCrop(null);
-    setCurrentPdfPage(1);
-    setErrorMessage(null);
-    if (file) {
+  const selectExamFile = useCallback(
+    async (file: File | null) => {
+      setSelectedFile(file);
+      setPageImages({});
+      setHwpxPreviewItems([]);
+      setActiveRoiCrop(null);
+      setCurrentPdfPage(1);
+      setErrorMessage(null);
+      if (!file) return;
+
       setConfig((prev) => ({
         ...prev,
         examTitle: prev.examTitle || file.name.replace(/\.[^.]+$/, ''),
       }));
-    }
-  }, []);
 
-  // Track 3: PDF 캔버스 자유 마스킹 박스 관리
+      // 한글(.hwpx) 원안지 직접 선택 시 즉시 로컬 파싱하여 미리보기 표시
+      if (file.name.toLowerCase().endsWith('.hwpx')) {
+        try {
+          const parsed = await parseExamDraftHwpx(await file.arrayBuffer());
+          setHwpxPreviewItems(parsed.items);
+          if (parsed.detectedTitle) {
+            setConfig((prev) => ({
+              ...prev,
+              examTitle: prev.examTitle || parsed.detectedTitle,
+            }));
+          }
+          flashNotice(
+            `한글(.hwpx) 원안지에서 ${parsed.items.length}문항(한글 수식 ${parsed.equationCount}개)을 OCR 없이 즉시 추출했습니다.`
+          );
+        } catch (err) {
+          setErrorMessage(
+            err instanceof Error ? err.message : 'HWPX 원안지 파싱 중 오류가 발생했습니다.'
+          );
+        }
+      }
+    },
+    [flashNotice]
+  );
+
+  // 자유 마스킹 박스 관리
   const addCustomMaskBox = useCallback(
     (rect: NormalizedPdfRect, page: number | 'all', label = '사용자 보안 마스킹') => {
       const box: CustomMaskRect = {
@@ -155,6 +207,18 @@ export function useExamAudit() {
     [flashNotice]
   );
 
+  const addAutoDetectedMasks = useCallback(
+    (boxes: CustomMaskRect[]) => {
+      if (boxes.length === 0) return;
+      setConfig((prev) => ({
+        ...prev,
+        customMaskBoxes: [...prev.customMaskBoxes, ...boxes],
+      }));
+      flashNotice(`기관정보·출제자 키워드 ${boxes.length}곳을 보안 마스킹 박스로 자동 추가했습니다.`);
+    },
+    [flashNotice]
+  );
+
   const removeCustomMaskBox = useCallback((id: string) => {
     setConfig((prev) => ({
       ...prev,
@@ -171,7 +235,7 @@ export function useExamAudit() {
     }));
   }, []);
 
-  // Track 3: 도표/그래프 고해상도 수동 크롭(ROI) 캡처
+  // 도표 ROI 크롭 캡처
   const captureRoiCrop = useCallback(
     async (pageNumber: number, rect: NormalizedPdfRect) => {
       if (!selectedFile) {
@@ -215,7 +279,7 @@ export function useExamAudit() {
     setActiveRoiCrop(null);
   }, []);
 
-  // Track 2: 이원목적분류표·정답표 파일(.hwpx / .csv / .pdf / 이미지) 통합 자동 추출 & 배점 교차 검산
+  // 이원목적분류표·정답표 파일(.hwpx / .csv / .pdf / 이미지) 통합 자동 추출 & 배점 교차 검산
   const importBlueprintFile = useCallback(
     async (file: File) => {
       setErrorMessage(null);
@@ -247,7 +311,6 @@ export function useExamAudit() {
           blueprintExpectations: imported.expectations,
         }));
 
-        // 이미 검토 결과가 로드된 상태라면 즉시 원안지 배점 vs 분류표 배점 교차 검산 갱신!
         setResult((prev) => {
           if (!prev) return prev;
           const nextMeta = verifyExamMetadata(
@@ -288,19 +351,30 @@ export function useExamAudit() {
     });
   }, []);
 
+  const abortAudit = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      flashNotice('검토 중단을 요청했습니다. 이미 완료된 배치 결과는 대시보드에 보존됩니다.');
+    }
+  }, [flashNotice]);
+
   const startAudit = useCallback(async () => {
     if (!securityAccepted) {
       setSecurityModalOpen(true);
       return;
     }
     if (!selectedFile) {
-      setErrorMessage('검토할 원안지 PDF 또는 이미지 파일을 먼저 업로드해 주세요.');
+      setErrorMessage('검토할 원안지 PDF, 이미지 또는 .hwpx 파일을 먼저 업로드해 주세요.');
       return;
     }
     if (!config.apiKey.trim()) {
       setErrorMessage('Google AI Studio API 키(BYOK)를 입력해 주세요.');
       return;
     }
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     setErrorMessage(null);
     setStatusNotice(null);
@@ -310,7 +384,11 @@ export function useExamAudit() {
       const auditResult = await runExamAuditPipeline({
         file: selectedFile,
         config,
+        signal: controller.signal,
         onProgress: setProgress,
+        onPartialResult: (partial) => {
+          setResult(partial);
+        },
         onRemoteFileUploaded: (rf) => {
           setRemoteFiles((prev) => [...prev, rf]);
         },
@@ -325,13 +403,23 @@ export function useExamAudit() {
         setHighlightedItemNumber(firstCritical.itemNumber);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '알 수 없는 오류가 발생했습니다.';
-      setErrorMessage(msg);
-      setProgress({
-        stage: 'error',
-        message: '검토 파이프라인 실행 중 오류가 발생했습니다.',
-        percent: 0,
-      });
+      if (isAbortError(err)) {
+        setProgress({
+          stage: 'aborted',
+          message: '사용자가 검토를 중단했습니다.',
+          percent: 0,
+        });
+      } else {
+        const msg = err instanceof Error ? err.message : '알 수 없는 오류가 발생했습니다.';
+        setErrorMessage(msg);
+        setProgress({
+          stage: 'error',
+          message: '검토 파이프라인 실행 중 오류가 발생했습니다.',
+          percent: 0,
+        });
+      }
+    } finally {
+      abortControllerRef.current = null;
     }
   }, [securityAccepted, selectedFile, config]);
 
@@ -341,6 +429,7 @@ export function useExamAudit() {
     setActiveLocalSessionId(undefined);
     setBaselineSession(null);
     setActiveRoiCrop(null);
+    setHwpxPreviewItems([]);
     const demoPdf = await generateDemoExamPdfFile();
     const demoResult = createDemoAuditResult();
     setSelectedFile(demoPdf);
@@ -349,23 +438,25 @@ export function useExamAudit() {
       ...prev,
       examTitle: demoResult.examTitle,
       subject: demoResult.subject,
+      subjectProfile: 'stem',
       grade: demoResult.grade,
       reviewerName: demoResult.reviewerName,
       authorName: demoResult.authorName,
       answerKeyText: DEMO_ANSWER_KEY_TEXT,
       blueprintText: DEMO_BLUEPRINT_TEXT,
+      rubricText: DEMO_RUBRIC_TEXT,
     }));
     setResult(demoResult);
     setCurrentPdfPage(2);
     setHighlightedItemNumber('4');
     setProgress({
       stage: 'completed',
-      message: '샘플 모의 원안지 검토 결과(10문항 · 결함 4건 + 배점 98점)가 로드되었습니다.',
+      message: '샘플 모의 원안지 검토 결과(10문항 · 결함 4건 · 단서 누설 · 채점기준표 시뮬레이션)가 로드되었습니다.',
       percent: 100,
     });
   }, []);
 
-  // Track 1: 1차 ↔ 2차 버전 비교(Diff) 기준선 관리
+  // 1차 ↔ 2차 버전 비교(Diff) 기준선 관리
   const loadBaselineSessionFile = useCallback(
     async (file: File) => {
       try {
@@ -572,7 +663,58 @@ export function useExamAudit() {
     [result, config, selectedFile, pageImages, activeRoiCrop, flashNotice]
   );
 
-  // 세션 저장 / 복원 (API 키 절대 미저장)
+  const runDoubleCheckOnCritical = useCallback(
+    async (itemNumber: string) => {
+      if (!result) return;
+      if (!config.apiKey.trim()) {
+        setErrorMessage('상위 모델 2차 더블체크를 실행하려면 Google AI Studio API 키를 입력해 주세요.');
+        return;
+      }
+      const parsedItem = result.parsedItems.find(
+        (p) => normalizeItemNumber(p.itemNumber) === normalizeItemNumber(itemNumber)
+      );
+      const existingAudit = result.audits.find((a) => a.itemNumber === itemNumber);
+      if (!parsedItem || !existingAudit) return;
+
+      setErrorMessage(null);
+      setDoubleCheckingItemNumber(itemNumber);
+      try {
+        const dc = await doubleCheckCriticalItem({
+          item: parsedItem,
+          firstPassAudit: existingAudit,
+          config,
+          cachedPageImage: pageImages[parsedItem.pageNumber],
+        });
+        setResult((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            audits: prev.audits.map((a) =>
+              a.itemNumber === itemNumber ? { ...a, doubleCheck: dc } : a
+            ),
+          };
+        });
+        flashNotice(
+          `${itemNumber}번 문항 2차 상위 모델 더블체크 완료: ${
+            dc.verdict === 'CONFIRMED'
+              ? '실제 치명 결함 확정'
+              : dc.verdict === 'POSSIBLE_FALSE_POSITIVE'
+                ? '1차 오탐 가능성 있음'
+                : '교사 최종 확인 권장'
+          }`
+        );
+      } catch (err) {
+        setErrorMessage(
+          `${itemNumber}번 더블체크 실패: ${err instanceof Error ? err.message : String(err)}`
+        );
+      } finally {
+        setDoubleCheckingItemNumber(null);
+      }
+    },
+    [result, config, pageImages, flashNotice]
+  );
+
+  // 세션 저장 / 복원 / AES-256-GCM 암호화 공유
   const saveCurrentSessionLocally = useCallback(() => {
     if (!result) return;
     const savedMeta = saveSessionToLocalBrowser(result, activeLocalSessionId);
@@ -590,6 +732,7 @@ export function useExamAudit() {
         ...prev,
         examTitle: restored.examTitle,
         subject: restored.subject,
+        subjectProfile: restored.subjectProfile ?? prev.subjectProfile,
         grade: restored.grade,
         authorName: restored.authorName,
         reviewerName: restored.reviewerName,
@@ -648,10 +791,22 @@ export function useExamAudit() {
     flashNotice('검토 세션 파일(.examguard.json)을 다운로드했습니다. (API 키 제외)');
   }, [result, flashNotice]);
 
+  const openEncryptedExportModal = useCallback(() => {
+    if (!result) return;
+    setPassphraseError(null);
+    setPassphraseModalMode('encrypt');
+  }, [result]);
+
   const importSessionFile = useCallback(
     async (file: File) => {
       try {
         const text = await file.text();
+        if (file.name.toLowerCase().endsWith('.enc') || isEncryptedSessionText(text)) {
+          setPendingEncryptedPayload({ fileName: file.name, text });
+          setPassphraseError(null);
+          setPassphraseModalMode('decrypt');
+          return;
+        }
         const restored = parseSessionFromJson(text);
         applyRestoredSession(restored, file.name);
       } catch (err) {
@@ -660,6 +815,40 @@ export function useExamAudit() {
     },
     [applyRestoredSession]
   );
+
+  const submitPassphrase = useCallback(
+    async (passphrase: string) => {
+      setPassphraseError(null);
+      if (passphraseModalMode === 'encrypt' && result) {
+        try {
+          await downloadEncryptedSession(result, passphrase);
+          setPassphraseModalMode(null);
+          flashNotice('AES-256-GCM 암호화 세션(.examguard.enc)을 다운로드했습니다.');
+        } catch (err) {
+          setPassphraseError(err instanceof Error ? err.message : '암호화에 실패했습니다.');
+        }
+      } else if (passphraseModalMode === 'decrypt' && pendingEncryptedPayload) {
+        try {
+          const restored = await decryptSessionFromEnvelope(
+            pendingEncryptedPayload.text,
+            passphrase
+          );
+          setPassphraseModalMode(null);
+          setPendingEncryptedPayload(null);
+          applyRestoredSession(restored, `${pendingEncryptedPayload.fileName} (복호화됨)`);
+        } catch (err) {
+          setPassphraseError(err instanceof Error ? err.message : '복호화에 실패했습니다.');
+        }
+      }
+    },
+    [passphraseModalMode, result, pendingEncryptedPayload, applyRestoredSession, flashNotice]
+  );
+
+  const cancelPassphraseModal = useCallback(() => {
+    setPassphraseModalMode(null);
+    setPendingEncryptedPayload(null);
+    setPassphraseError(null);
+  }, []);
 
   const jumpToItemPage = useCallback((pageNumber: number, itemNumber: string) => {
     setCurrentPdfPage(Math.max(1, pageNumber));
@@ -695,6 +884,7 @@ export function useExamAudit() {
   }, [remoteFiles, config.apiKey, flashNotice]);
 
   const resetSession = useCallback(() => {
+    abortControllerRef.current?.abort();
     setResult(null);
     setBaselineSession(null);
     setActiveRoiCrop(null);
@@ -713,10 +903,12 @@ export function useExamAudit() {
     config,
     updateConfig,
     selectedFile,
+    hwpxPreviewItems,
     selectExamFile,
     currentPdfPage,
     setCurrentPdfPage,
     highlightedItemNumber,
+    setHighlightedItemNumber,
     progress,
     errorMessage,
     setErrorMessage,
@@ -727,12 +919,18 @@ export function useExamAudit() {
     remoteFiles,
     isDeletingRemoteFiles,
     reAuditingItemNumber,
+    doubleCheckingItemNumber,
     isImportingBlueprint,
     activeRoiCrop,
     savedSessions,
+    passphraseModalMode,
+    pendingEncryptedFileName: pendingEncryptedPayload?.fileName,
+    passphraseError,
     startAudit,
+    abortAudit,
     loadDemoSession,
     addCustomMaskBox,
+    addAutoDetectedMasks,
     removeCustomMaskBox,
     toggleCustomMaskScope,
     captureRoiCrop,
@@ -747,12 +945,16 @@ export function useExamAudit() {
     updateItemTeacherNote,
     reconcileTeacherAnswerLocally,
     reAuditItemWithAi,
+    runDoubleCheckOnCritical,
     saveCurrentSessionLocally,
     loadSavedLocalSession,
     deleteSavedLocalSession,
     clearSavedLocalSessions,
     exportSessionFile,
+    openEncryptedExportModal,
     importSessionFile,
+    submitPassphrase,
+    cancelPassphraseModal,
     jumpToItemPage,
     cleanupAllRemoteFiles,
     resetSession,

@@ -14,6 +14,7 @@ import {
   Loader2,
   MessageSquarePlus,
   RefreshCw,
+  ShieldCheck,
   Square,
 } from 'lucide-react';
 import type { AuditSeverity, ExamItemAudit, RoiCropSelection } from '../../types/examAudit';
@@ -24,6 +25,7 @@ interface AuditFeedTabProps {
   highlightedItemNumber: string | null;
   hasApiKey: boolean;
   reAuditingItemNumber: string | null;
+  doubleCheckingItemNumber: string | null;
   activeRoiCrop: RoiCropSelection | null;
   onClearRoiCrop: () => void;
   onJumpToPage: (pageNumber: number, itemNumber: string) => void;
@@ -36,6 +38,7 @@ interface AuditFeedTabProps {
     customInstruction?: string,
     useRoiCrop?: boolean
   ) => void;
+  onDoubleCheckCritical: (itemNumber: string) => void;
 }
 
 type FilterOption = 'ALL' | AuditSeverity;
@@ -78,6 +81,7 @@ export function AuditFeedTab({
   highlightedItemNumber,
   hasApiKey,
   reAuditingItemNumber,
+  doubleCheckingItemNumber,
   activeRoiCrop,
   onClearRoiCrop,
   onJumpToPage,
@@ -85,6 +89,7 @@ export function AuditFeedTab({
   onUpdateTeacherNote,
   onReconcileAnswerLocally,
   onReAuditWithAi,
+  onDoubleCheckCritical,
 }: AuditFeedTabProps) {
   const [filter, setFilter] = useState<FilterOption>('ALL');
   const [hideResolved, setHideResolved] = useState(false);
@@ -206,6 +211,7 @@ export function AuditFeedTab({
             const SeverityIcon = meta.icon;
             const isHighlighted = highlightedItemNumber === item.itemNumber;
             const isReAuditing = reAuditingItemNumber === item.itemNumber;
+            const isDoubleChecking = doubleCheckingItemNumber === item.itemNumber;
             const solutionOpen =
               expandedSolutions[item.itemNumber] ?? item.severity === 'CRITICAL';
             const codeLogOpen = expandedCodeLogs[item.itemNumber] ?? false;
@@ -433,7 +439,59 @@ export function AuditFeedTab({
                       <MessageSquarePlus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
                       <span>{item.teacherNote?.trim() ? '검토 메모 수정' : '검토 메모'}</span>
                     </button>
+
+                    {item.severity === 'CRITICAL' && (
+                      <button
+                        type="button"
+                        disabled={!hasApiKey || Boolean(doubleCheckingItemNumber)}
+                        onClick={() => onDoubleCheckCritical(item.itemNumber)}
+                        data-testid={`double-check-btn-${item.itemNumber}`}
+                        title={
+                          hasApiKey
+                            ? '상위 추론 모델(gemini-4-hydrogen)로 오탐 여부를 2차 교차 검증합니다.'
+                            : 'API 키 입력 시 상위 모델 2차 더블체크를 실행할 수 있습니다.'
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {isDoubleChecking ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{isDoubleChecking ? '더블체크 중...' : '상위 모델 더블체크'}</span>
+                      </button>
+                    )}
                   </div>
+
+                  {/* CRITICAL 2차 상위 모델 교차 검증(더블체크) 결과 카드 */}
+                  {item.doubleCheck && (
+                    <div
+                      data-testid={`double-check-result-${item.itemNumber}`}
+                      className={`rounded-lg border p-3 text-xs leading-relaxed ${
+                        item.doubleCheck.verdict === 'CONFIRMED'
+                          ? 'border-rose-300 bg-rose-50/70 text-rose-950'
+                          : item.doubleCheck.verdict === 'POSSIBLE_FALSE_POSITIVE'
+                            ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
+                            : 'border-amber-300 bg-amber-50/70 text-amber-950'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-bold mb-1">
+                        <span className="inline-flex items-center gap-1.5">
+                          <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                          {item.doubleCheck.verdict === 'CONFIRMED'
+                            ? '2차 교차 검증 확정 — 실제 치명 결함 확인됨'
+                            : item.doubleCheck.verdict === 'POSSIBLE_FALSE_POSITIVE'
+                              ? '2차 교차 검증 소견 — 1차 오탐 가능성 있음 (교사 최종 확인 권장)'
+                              : '2차 교차 검증 — 교사 직접 판정 권장'}
+                        </span>
+                        <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-slate-700 border border-slate-200">
+                          {item.doubleCheck.modelUsed} · 도출:{' '}
+                          {item.doubleCheck.aiDerivedAnswers.join(', ') || '없음'}
+                        </span>
+                      </div>
+                      <MathText text={item.doubleCheck.summary} />
+                    </div>
+                  )}
 
                   {/* 단일 문항 정답 수정 & 정밀 재검산 패널 */}
                   {reAuditOpen && (

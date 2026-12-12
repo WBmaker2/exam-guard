@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -6,6 +6,7 @@ import {
   FileJson,
   FileSpreadsheet,
   Image as ImageIcon,
+  KeyRound,
   Printer,
   RotateCcw,
   Save,
@@ -13,24 +14,40 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Square,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { PassphraseModal } from './components/PassphraseModal';
 import { PdfPreviewPane } from './components/PdfPreviewPane';
 import { SecurityNoticeModal } from './components/SecurityNoticeModal';
 import { SessionManagerBar } from './components/SessionManagerBar';
 import { UploadAndSetupPanel } from './components/UploadAndSetupPanel';
-import { OfficialPrintReport } from './components/print/OfficialPrintReport';
 import { AuditFeedTab } from './components/tabs/AuditFeedTab';
-import { BlueprintAnalysisTab } from './components/tabs/BlueprintAnalysisTab';
-import { FullComparisonTab } from './components/tabs/FullComparisonTab';
-import { VersionDiffTab } from './components/tabs/VersionDiffTab';
 import { useExamAudit } from './hooks/useExamAudit';
 import { downloadIssuesCsv } from './services/export/csvExporter';
-import { downloadAuditReportHwpx } from './services/hwpx/auditHwpxBuilder';
 import type { ApiTier } from './types/examAudit';
 
-type WorkspaceTabId = 'feed' | 'comparison' | 'blueprint' | 'diff';
+// 초기 번들 경량화를 위한 React.lazy 코드 스플리팅
+const FullComparisonTab = lazy(() =>
+  import('./components/tabs/FullComparisonTab').then((m) => ({ default: m.FullComparisonTab }))
+);
+const BlueprintAnalysisTab = lazy(() =>
+  import('./components/tabs/BlueprintAnalysisTab').then((m) => ({ default: m.BlueprintAnalysisTab }))
+);
+const RubricAuditTab = lazy(() =>
+  import('./components/tabs/RubricAuditTab').then((m) => ({ default: m.RubricAuditTab }))
+);
+const VersionDiffTab = lazy(() =>
+  import('./components/tabs/VersionDiffTab').then((m) => ({ default: m.VersionDiffTab }))
+);
+const OfficialPrintReport = lazy(() =>
+  import('./components/print/OfficialPrintReport').then((m) => ({
+    default: m.OfficialPrintReport,
+  }))
+);
+
+type WorkspaceTabId = 'feed' | 'comparison' | 'blueprint' | 'rubric' | 'diff';
 
 const TIER_BADGE: Record<ApiTier, { label: string; cls: string }> = {
   free: {
@@ -47,6 +64,12 @@ const TIER_BADGE: Record<ApiTier, { label: string; cls: string }> = {
   },
 };
 
+function TabLoadingFallback() {
+  return (
+    <div className="py-10 text-center text-xs text-slate-500">검토 패널을 불러오는 중...</div>
+  );
+}
+
 export default function App() {
   const {
     securityAccepted,
@@ -56,10 +79,12 @@ export default function App() {
     config,
     updateConfig,
     selectedFile,
+    hwpxPreviewItems,
     selectExamFile,
     currentPdfPage,
     setCurrentPdfPage,
     highlightedItemNumber,
+    setHighlightedItemNumber,
     progress,
     errorMessage,
     setErrorMessage,
@@ -70,12 +95,18 @@ export default function App() {
     remoteFiles,
     isDeletingRemoteFiles,
     reAuditingItemNumber,
+    doubleCheckingItemNumber,
     isImportingBlueprint,
     activeRoiCrop,
     savedSessions,
+    passphraseModalMode,
+    pendingEncryptedFileName,
+    passphraseError,
     startAudit,
+    abortAudit,
     loadDemoSession,
     addCustomMaskBox,
+    addAutoDetectedMasks,
     removeCustomMaskBox,
     toggleCustomMaskScope,
     captureRoiCrop,
@@ -90,12 +121,16 @@ export default function App() {
     updateItemTeacherNote,
     reconcileTeacherAnswerLocally,
     reAuditItemWithAi,
+    runDoubleCheckOnCritical,
     saveCurrentSessionLocally,
     loadSavedLocalSession,
     deleteSavedLocalSession,
     clearSavedLocalSessions,
     exportSessionFile,
+    openEncryptedExportModal,
     importSessionFile,
+    submitPassphrase,
+    cancelPassphraseModal,
     jumpToItemPage,
     cleanupAllRemoteFiles,
     resetSession,
@@ -110,21 +145,29 @@ export default function App() {
     feed: null,
     comparison: null,
     blueprint: null,
+    rubric: null,
     diff: null,
   });
   const panelRefs = useRef<Record<WorkspaceTabId, HTMLDivElement | null>>({
     feed: null,
     comparison: null,
     blueprint: null,
+    rubric: null,
     diff: null,
   });
 
-  // hidden="until-found" 패널에서 브라우저 Ctrl+F(beforematch) 검색 시 자동 탭 전환
+  useEffect(() => {
+    if (!result) {
+      setActiveTab('feed');
+    }
+  }, [result]);
+
   useEffect(() => {
     const entries: Array<[WorkspaceTabId, HTMLDivElement | null]> = [
       ['feed', panelRefs.current.feed],
       ['comparison', panelRefs.current.comparison],
       ['blueprint', panelRefs.current.blueprint],
+      ['rubric', panelRefs.current.rubric],
       ['diff', panelRefs.current.diff],
     ];
     const cleanups: Array<() => void> = [];
@@ -142,7 +185,7 @@ export default function App() {
   }, [result]);
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const order: WorkspaceTabId[] = ['feed', 'comparison', 'blueprint', 'diff'];
+    const order: WorkspaceTabId[] = ['feed', 'comparison', 'blueprint', 'rubric', 'diff'];
     const currentIdx = order.indexOf(activeTab);
     let nextIdx = currentIdx;
 
@@ -162,6 +205,8 @@ export default function App() {
     if (!result) return;
     setIsExportingHwpx(true);
     try {
+      // 동적 import로 초기 번들에서 HWPX 빌더 분리
+      const { downloadAuditReportHwpx } = await import('./services/hwpx/auditHwpxBuilder');
       await downloadAuditReportHwpx(result);
     } catch (err) {
       setErrorMessage(
@@ -172,14 +217,23 @@ export default function App() {
     }
   };
 
+  const isPipelineRunning =
+    progress.stage === 'masking' ||
+    progress.stage === 'uploading' ||
+    progress.stage === 'stage1_parsing' ||
+    progress.stage === 'stage2_auditing' ||
+    progress.stage === 'stage3_blueprint' ||
+    progress.stage === 'stage4_rubric' ||
+    progress.stage === 'double_checking';
+
   const tierInfo = TIER_BADGE[config.apiTier];
   const criticalCount = result?.audits.filter((a) => a.severity === 'CRITICAL').length ?? 0;
   const warningCount = result?.audits.filter((a) => a.severity === 'WARNING').length ?? 0;
   const visualPageCount = result?.visualVerifiedPages?.length ?? 0;
+  const rubricItemCount = result?.rubricAuditReport?.itemAudits.length ?? 0;
 
   return (
     <>
-      {/* 화면용 인터랙티브 워크스페이스 (인쇄 시 숨김) */}
       <div className="screen-only-workspace min-h-dvh flex flex-col bg-[#F6F7F9] text-slate-900">
         {/* 보안 경고 & 티어 확인 네이티브 <dialog> */}
         <SecurityNoticeModal
@@ -190,10 +244,18 @@ export default function App() {
           onClose={() => setSecurityModalOpen(false)}
         />
 
+        {/* AES-256-GCM 암호화 세션 비밀번호 네이티브 <dialog> */}
+        <PassphraseModal
+          mode={passphraseModalMode}
+          fileName={pendingEncryptedFileName}
+          error={passphraseError}
+          onSubmit={submitPassphrase}
+          onCancel={cancelPassphraseModal}
+        />
+
         {/* 상단 보안 & 상태 바 */}
         <header className="no-print sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
           <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
-            {/* 브랜드 타이틀 */}
             <div className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#1E3A5F] text-white">
                 <Shield className="h-5 w-5" aria-hidden="true" />
@@ -206,12 +268,11 @@ export default function App() {
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  블라인드 독립 풀이 · 도표 ROI 대조 · Python 검산 · OWPML 검토 의견서
+                  블라인드 독립 풀이 · 도표 ROI · 서술형 루브릭 · OWPML 검토 의견서
                 </p>
               </div>
             </div>
 
-            {/* 우측 보안 배지 & 내보내기 액션 */}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -286,6 +347,34 @@ export default function App() {
           </div>
         </header>
 
+        {/* 배치 스트리밍 실시간 진행 바 (부분 결과가 이미 화면에 열려 있을 때 상단 노출) */}
+        {result && isPipelineRunning && (
+          <div className="no-print mx-auto mt-3 w-full max-w-[1600px] px-4 sm:px-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-950">
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2 font-semibold">
+                  <span className="truncate">{progress.message}</span>
+                  <span className="tabular-nums">{progress.percent}%</span>
+                </div>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/80">
+                  <div
+                    className="h-full bg-blue-600 transition-all duration-300"
+                    style={{ width: `${progress.percent}%` }}
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={abortAudit}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-300 bg-white px-3 py-1.5 font-semibold text-red-700 hover:bg-red-50"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                <span>검토 중단</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* 전역 오류 배너 */}
         {errorMessage && (
           <div role="alert" className="no-print mx-auto mt-3 w-full max-w-[1600px] px-4 sm:px-6">
@@ -332,12 +421,18 @@ export default function App() {
         {/* 메인 좌우 분할 워크스페이스 (좌 42% / 우 58%) */}
         <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-4 sm:px-6">
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-[42%_minmax(0,1fr)] items-start">
-            {/* 좌측 패널 (42%): PDF 미리보기(자유 마스킹 & ROI 크롭) & 결정론적 배점 검산 요약 */}
+            {/* 좌측 패널 (42%): PDF/HWPX 미리보기(자유 마스킹, PII 자동탐지, ROI 크롭, 문항 핀) */}
             <div className="no-print">
               <PdfPreviewPane
                 file={selectedFile}
+                hwpxPreviewItems={hwpxPreviewItems}
+                audits={result?.audits ?? []}
                 currentPage={currentPdfPage}
                 onPageChange={setCurrentPdfPage}
+                onSelectItemPin={(itemNum) => {
+                  setHighlightedItemNumber(itemNum);
+                  setActiveTab('feed');
+                }}
                 highlightedItemNumber={highlightedItemNumber}
                 maskHeaderEnabled={config.maskHeaderEnabled}
                 maskTopPercent={config.maskTopPercent}
@@ -346,6 +441,7 @@ export default function App() {
                 maskFooterPercent={config.maskFooterPercent}
                 customMaskBoxes={config.customMaskBoxes}
                 onAddCustomMaskBox={addCustomMaskBox}
+                onAddAutoDetectedMasks={addAutoDetectedMasks}
                 onRemoveCustomMaskBox={removeCustomMaskBox}
                 onToggleCustomMaskScope={toggleCustomMaskScope}
                 activeRoiCrop={activeRoiCrop}
@@ -355,7 +451,7 @@ export default function App() {
               />
             </div>
 
-            {/* 우측 패널 (58%): 입력 설정 + 4-Tab 검토 워크스페이스 */}
+            {/* 우측 패널 (58%): 입력 설정 + 5-Tab 검토 워크스페이스 */}
             <div className="space-y-4 min-w-0">
               {!result ? (
                 <>
@@ -365,8 +461,10 @@ export default function App() {
                     config={config}
                     onUpdateConfig={updateConfig}
                     selectedFile={selectedFile}
+                    hwpxItemCount={hwpxPreviewItems.length}
                     onSelectFile={selectExamFile}
                     onStartAudit={startAudit}
+                    onAbortAudit={abortAudit}
                     onLoadDemo={loadDemoSession}
                     isImportingBlueprint={isImportingBlueprint}
                     onImportBlueprintFile={importBlueprintFile}
@@ -397,6 +495,11 @@ export default function App() {
                               샘플 체험 데이터
                             </span>
                           )}
+                          {result.isPartial && (
+                            <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                              부분 완료 ({result.audits.length}/{result.parsedItems.length}문항)
+                            </span>
+                          )}
                           {visualPageCount > 0 && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 border border-sky-200 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
                               <ImageIcon className="h-3 w-3" aria-hidden="true" />
@@ -405,7 +508,7 @@ export default function App() {
                           )}
                         </div>
                         <p className="mt-1 text-xs text-slate-600 tabular-nums">
-                          {result.subject} · {result.grade} · 총 {result.audits.length}문항 검토 완료 ·{' '}
+                          {result.subject} · {result.grade} · 총 {result.audits.length}문항 검토 ·{' '}
                           <strong className={criticalCount > 0 ? 'text-red-700' : 'text-emerald-700'}>
                             치명 {criticalCount}건
                           </strong>
@@ -434,19 +537,31 @@ export default function App() {
                           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                         >
                           <FileJson className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>세션 .json</span>
+                          <span>.json</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={openEncryptedExportModal}
+                          data-testid="export-session-enc-btn"
+                          title="비밀번호 기반 AES-256-GCM 암호화 파일(.examguard.enc)로 안전 공유"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>암호화 .enc</span>
                         </button>
 
                         <input
                           ref={headerImportInputRef}
                           type="file"
-                          accept=".json,.examguard.json,application/json"
+                          accept=".json,.examguard.json,.enc,.examguard.enc,application/json"
                           onChange={(e) => {
                             const f = e.target.files?.[0];
                             if (f) importSessionFile(f);
                             if (headerImportInputRef.current) headerImportInputRef.current.value = '';
                           }}
                           className="sr-only"
+                          data-testid="header-import-session-input"
                         />
                         <button
                           type="button"
@@ -454,7 +569,7 @@ export default function App() {
                           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                         >
                           <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>세션 열기</span>
+                          <span>열기</span>
                         </button>
 
                         <button
@@ -464,7 +579,7 @@ export default function App() {
                           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                         >
                           <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{setupExpanded ? '설정 접기' : '설정'}</span>
+                          <span>{setupExpanded ? '접기' : '설정'}</span>
                         </button>
 
                         <button
@@ -488,8 +603,10 @@ export default function App() {
                         config={config}
                         onUpdateConfig={updateConfig}
                         selectedFile={selectedFile}
+                        hwpxItemCount={hwpxPreviewItems.length}
                         onSelectFile={selectExamFile}
                         onStartAudit={startAudit}
+                        onAbortAudit={abortAudit}
                         onLoadDemo={loadDemoSession}
                         isImportingBlueprint={isImportingBlueprint}
                         onImportBlueprintFile={importBlueprintFile}
@@ -500,7 +617,7 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* 4-Tab 검토 워크스페이스 */}
+                  {/* 5-Tab 검토 워크스페이스 */}
                   <section
                     aria-label="출제 검토 결과 워크스페이스"
                     className="rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden"
@@ -509,7 +626,7 @@ export default function App() {
                       role="tablist"
                       aria-label="검토 분석 보기 전환"
                       onKeyDown={handleTabKeyDown}
-                      className="no-print bg-slate-50/70 px-4 pt-1"
+                      className="no-print bg-slate-50/70 px-3 pt-1"
                     >
                       <button
                         ref={(el) => {
@@ -521,9 +638,9 @@ export default function App() {
                         aria-selected={activeTab === 'feed'}
                         tabIndex={activeTab === 'feed' ? 0 : -1}
                         onClick={() => setActiveTab('feed')}
-                        className="px-3.5 py-3 text-sm font-semibold text-slate-600 transition-colors hover:text-slate-900"
+                        className="px-3 py-3 text-xs sm:text-sm font-semibold text-slate-600 transition-colors hover:text-slate-900"
                       >
-                        이슈 우선 검토 ({criticalCount + warningCount})
+                        이슈 우선 ({criticalCount + warningCount})
                       </button>
 
                       <button
@@ -536,9 +653,9 @@ export default function App() {
                         aria-selected={activeTab === 'comparison'}
                         tabIndex={activeTab === 'comparison' ? 0 : -1}
                         onClick={() => setActiveTab('comparison')}
-                        className="px-3.5 py-3 text-sm font-semibold text-slate-600 transition-colors hover:text-slate-900"
+                        className="px-3 py-3 text-xs sm:text-sm font-semibold text-slate-600 transition-colors hover:text-slate-900"
                       >
-                        문항별 대조표 ({result.audits.length})
+                        전체 대조표 ({result.audits.length})
                       </button>
 
                       <button
@@ -551,9 +668,24 @@ export default function App() {
                         aria-selected={activeTab === 'blueprint'}
                         tabIndex={activeTab === 'blueprint' ? 0 : -1}
                         onClick={() => setActiveTab('blueprint')}
-                        className="px-3.5 py-3 text-sm font-semibold text-slate-600 transition-colors hover:text-slate-900"
+                        className="px-3 py-3 text-xs sm:text-sm font-semibold text-slate-600 transition-colors hover:text-slate-900"
                       >
-                        분류표 · 난이도
+                        분류표 · 단서누설
+                      </button>
+
+                      <button
+                        ref={(el) => {
+                          tabButtonRefs.current.rubric = el;
+                        }}
+                        type="button"
+                        role="tab"
+                        id="tab-rubric"
+                        aria-selected={activeTab === 'rubric'}
+                        tabIndex={activeTab === 'rubric' ? 0 : -1}
+                        onClick={() => setActiveTab('rubric')}
+                        className="px-3 py-3 text-xs sm:text-sm font-semibold text-slate-600 transition-colors hover:text-slate-900"
+                      >
+                        서술형 채점기준{rubricItemCount > 0 ? ` (${rubricItemCount})` : ''}
                       </button>
 
                       <button
@@ -566,9 +698,9 @@ export default function App() {
                         aria-selected={activeTab === 'diff'}
                         tabIndex={activeTab === 'diff' ? 0 : -1}
                         onClick={() => setActiveTab('diff')}
-                        className="px-3.5 py-3 text-sm font-semibold text-slate-600 transition-colors hover:text-slate-900"
+                        className="px-3 py-3 text-xs sm:text-sm font-semibold text-slate-600 transition-colors hover:text-slate-900"
                       >
-                        1차↔2차 비교{diffReport ? ` (${diffReport.summary.resolvedCount} 해결)` : ''}
+                        1차↔2차 비교{diffReport ? ` (${diffReport.summary.resolvedCount})` : ''}
                       </button>
                     </div>
 
@@ -586,6 +718,7 @@ export default function App() {
                           highlightedItemNumber={highlightedItemNumber}
                           hasApiKey={Boolean(config.apiKey.trim())}
                           reAuditingItemNumber={reAuditingItemNumber}
+                          doubleCheckingItemNumber={doubleCheckingItemNumber}
                           activeRoiCrop={activeRoiCrop}
                           onClearRoiCrop={clearRoiCrop}
                           onJumpToPage={jumpToItemPage}
@@ -593,6 +726,7 @@ export default function App() {
                           onUpdateTeacherNote={updateItemTeacherNote}
                           onReconcileAnswerLocally={reconcileTeacherAnswerLocally}
                           onReAuditWithAi={reAuditItemWithAi}
+                          onDoubleCheckCritical={runDoubleCheckOnCritical}
                         />
                       </div>
                     </div>
@@ -608,12 +742,14 @@ export default function App() {
                       }
                     >
                       <div className="p-4 sm:p-5">
-                        <FullComparisonTab
-                          audits={result.audits}
-                          highlightedItemNumber={highlightedItemNumber}
-                          onJumpToPage={jumpToItemPage}
-                          onToggleResolved={toggleItemResolved}
-                        />
+                        <Suspense fallback={<TabLoadingFallback />}>
+                          <FullComparisonTab
+                            audits={result.audits}
+                            highlightedItemNumber={highlightedItemNumber}
+                            onJumpToPage={jumpToItemPage}
+                            onToggleResolved={toggleItemResolved}
+                          />
+                        </Suspense>
                       </div>
                     </div>
 
@@ -628,11 +764,32 @@ export default function App() {
                       }
                     >
                       <div className="p-4 sm:p-5">
-                        <BlueprintAnalysisTab
-                          report={result.blueprintReport}
-                          audits={result.audits}
-                          onJumpToPage={jumpToItemPage}
-                        />
+                        <Suspense fallback={<TabLoadingFallback />}>
+                          <BlueprintAnalysisTab
+                            report={result.blueprintReport}
+                            audits={result.audits}
+                            onJumpToPage={jumpToItemPage}
+                          />
+                        </Suspense>
+                      </div>
+                    </div>
+
+                    <div
+                      ref={(el) => {
+                        panelRefs.current.rubric = el;
+                      }}
+                      role="tabpanel"
+                      aria-labelledby="tab-rubric"
+                      hidden={activeTab !== 'rubric' ? ('until-found' as unknown as boolean) : false}
+                    >
+                      <div className="p-4 sm:p-5">
+                        <Suspense fallback={<TabLoadingFallback />}>
+                          <RubricAuditTab
+                            report={result.rubricAuditReport}
+                            audits={result.audits}
+                            onJumpToPage={jumpToItemPage}
+                          />
+                        </Suspense>
                       </div>
                     </div>
 
@@ -645,15 +802,17 @@ export default function App() {
                       hidden={activeTab !== 'diff' ? ('until-found' as unknown as boolean) : false}
                     >
                       <div className="p-4 sm:p-5">
-                        <VersionDiffTab
-                          diffReport={diffReport}
-                          savedSessions={savedSessions}
-                          onImportBaselineFile={loadBaselineSessionFile}
-                          onSelectLocalBaseline={selectLocalBaselineSession}
-                          onLoadDemoBaseline={loadDemoBaseline}
-                          onClearBaseline={clearBaselineSession}
-                          onJumpToPage={jumpToItemPage}
-                        />
+                        <Suspense fallback={<TabLoadingFallback />}>
+                          <VersionDiffTab
+                            diffReport={diffReport}
+                            savedSessions={savedSessions}
+                            onImportBaselineFile={loadBaselineSessionFile}
+                            onSelectLocalBaseline={selectLocalBaselineSession}
+                            onLoadDemoBaseline={loadDemoBaseline}
+                            onClearBaseline={clearBaselineSession}
+                            onJumpToPage={jumpToItemPage}
+                          />
+                        </Suspense>
                       </div>
                     </div>
                   </section>
@@ -664,8 +823,12 @@ export default function App() {
         </main>
       </div>
 
-      {/* Track 1: A4 공문서 결재 전용 인쇄 보고서 (화면에서는 숨기고 @media print 시에만 출력) */}
-      {result && <OfficialPrintReport result={result} diffReport={diffReport} />}
+      {/* A4 공문서 결재 전용 인쇄 보고서 (지연 로딩 + @media print 시에만 출력) */}
+      {result && (
+        <Suspense fallback={null}>
+          <OfficialPrintReport result={result} diffReport={diffReport} />
+        </Suspense>
+      )}
     </>
   );
 }

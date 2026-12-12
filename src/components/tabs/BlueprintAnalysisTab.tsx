@@ -1,6 +1,7 @@
 import { useId } from 'react';
-import { AlertTriangle, BookMarked, CheckCircle2, FileSearch, Layers } from 'lucide-react';
+import { AlertTriangle, BookMarked, CheckCircle2, FileSearch, Layers, Link2 } from 'lucide-react';
 import type { BlueprintReport, ExamItemAudit } from '../../types/examAudit';
+import { MathText } from '../MathText';
 
 interface BlueprintAnalysisTabProps {
   report: BlueprintReport | null;
@@ -159,6 +160,71 @@ export function BlueprintAnalysisTab({
                   <p className="mt-1 text-slate-700">
                     <strong className="font-semibold text-slate-900">권고 조치: </strong>
                     {alert.suggestion}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      {/* 시험지 내 문항 간 단서 누설(Clueing) 교차 점검 */}
+      <section className="rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex items-center gap-2 mb-3">
+          <Link2 className="h-4 w-4 text-[#1E3A5F]" aria-hidden="true" />
+          <h3 className="text-sm font-bold text-slate-900">
+            문항 간 단서 누설(Clueing) 교차 점검 ({report.clueingAlerts?.length ?? 0}건)
+          </h3>
+        </div>
+
+        {!report.clueingAlerts || report.clueingAlerts.length === 0 ? (
+          <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg p-3">
+            앞뒤 문항의 지문이나 보기가 다른 문항의 정답 힌트를 노출하는 단서 누설 오류가 발견되지 않았습니다.
+          </p>
+        ) : (
+          <ul className="space-y-2">
+            {report.clueingAlerts.map((clue, idx) => {
+              const srcPage = findPage(clue.sourceItemNumber);
+              const tgtPage = findPage(clue.targetItemNumber);
+              return (
+                <li
+                  key={`${clue.sourceItemNumber}-${clue.targetItemNumber}-${idx}`}
+                  data-testid={`clueing-alert-${clue.sourceItemNumber}-${clue.targetItemNumber}`}
+                  className={`rounded-lg border p-3 text-xs leading-relaxed ${
+                    clue.severity === 'CRITICAL'
+                      ? 'border-red-200 bg-red-50/60 text-red-950'
+                      : 'border-amber-200 bg-amber-50/60 text-amber-950'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold">
+                      {clue.sourceItemNumber}번 → {clue.targetItemNumber}번 단서 노출 의심
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onJumpToPage(srcPage, clue.sourceItemNumber)}
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <FileSearch className="h-3 w-3" aria-hidden="true" />
+                        <span>{clue.sourceItemNumber}번 ({srcPage}쪽)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onJumpToPage(tgtPage, clue.targetItemNumber)}
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <FileSearch className="h-3 w-3" aria-hidden="true" />
+                        <span>{clue.targetItemNumber}번 ({tgtPage}쪽)</span>
+                      </button>
+                    </div>
+                  </div>
+                  <p className="mt-1.5">
+                    <MathText text={clue.leakedConcept} />
+                  </p>
+                  <p className="mt-1 text-slate-700">
+                    <strong className="font-semibold text-slate-900">권고 조치: </strong>
+                    <MathText text={clue.suggestion} />
                   </p>
                 </li>
               );

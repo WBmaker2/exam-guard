@@ -34,6 +34,15 @@ const ExamItemAuditZod = z.object({
   teacherNote: z.string().optional(),
   visualImageAttached: z.boolean().optional(),
   reAuditedAt: z.string().optional(),
+  doubleCheck: z
+    .object({
+      modelUsed: z.string(),
+      verdict: z.enum(['CONFIRMED', 'POSSIBLE_FALSE_POSITIVE', 'NEEDS_TEACHER_REVIEW']),
+      aiDerivedAnswers: z.array(z.string()),
+      summary: z.string(),
+      checkedAt: z.string(),
+    })
+    .optional(),
 });
 
 const MetaVerificationZod = z.object({
@@ -118,11 +127,46 @@ const BlueprintReportZod = z.object({
     })
   ),
   missingStandards: z.array(z.string()),
+  clueingAlerts: z
+    .array(
+      z.object({
+        sourceItemNumber: z.string(),
+        targetItemNumber: z.string(),
+        severity: z.enum(['CRITICAL', 'WARNING']),
+        leakedConcept: z.string(),
+        suggestion: z.string(),
+      })
+    )
+    .optional(),
+});
+
+const RubricAuditReportZod = z.object({
+  overallSummary: z.string(),
+  interRaterReliabilityScore: z.number(),
+  itemAudits: z.array(
+    z.object({
+      itemNumber: z.string(),
+      maxPoints: z.number(),
+      ambiguityRisk: z.enum(['HIGH', 'MEDIUM', 'LOW']),
+      pointsBreakdownValid: z.boolean(),
+      findings: z.array(z.string()),
+      suggestedRubricFix: z.string(),
+      simulatedResponses: z.array(
+        z.object({
+          persona: z.enum(['모범 답안', '부분점수 경계 답안', '예상 오답/표기 실수']),
+          sampleAnswer: z.string(),
+          awardedPointsRange: z.string(),
+          ambiguityNote: z.string(),
+        })
+      ),
+    })
+  ),
 });
 
 const AuditSessionResultZod = z.object({
   examTitle: z.string(),
   subject: z.string(),
+  subjectProfile: z.enum(['stem', 'korean', 'english', 'social', 'general']).optional(),
   grade: z.string(),
   reviewerName: z.string().default(''),
   authorName: z.string().default(''),
@@ -132,7 +176,10 @@ const AuditSessionResultZod = z.object({
   audits: z.array(ExamItemAuditZod),
   metaVerification: MetaVerificationZod,
   blueprintReport: BlueprintReportZod.nullable(),
+  rubricAuditReport: RubricAuditReportZod.nullable().optional(),
   visualVerifiedPages: z.array(z.number().int().min(1)).optional(),
+  sourceFormat: z.enum(['pdf', 'image', 'hwpx']).optional(),
+  isPartial: z.boolean().optional(),
   isDemoData: z.boolean().optional(),
 });
 

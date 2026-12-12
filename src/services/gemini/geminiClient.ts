@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import type { UploadedRemoteFile } from '../../types/examAudit';
 
 export const DEFAULT_AUDIT_MODEL = 'gemini-3.5-flash-lite';
+export const DOUBLE_CHECK_MODEL = 'gemini-4-hydrogen';
 export const INLINE_PDF_MAX_BYTES = 20 * 1024 * 1024; // 20 MB
 
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
@@ -15,7 +16,23 @@ export interface InteractionCallOptions {
   jsonSchema?: Record<string, unknown>;
   enableCodeExecution?: boolean;
   maxRetries?: number;
+  signal?: AbortSignal;
   onRateLimitRetry?: (attempt: number, waitMs: number) => void;
+}
+
+export class AuditAbortedError extends Error {
+  constructor(message = '사용자가 검토 작업을 중단했습니다.') {
+    super(message);
+    this.name = 'AuditAbortedError';
+  }
+}
+
+export function isAbortError(err: unknown): boolean {
+  return (
+    err instanceof AuditAbortedError ||
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
 }
 
 export interface InteractionCallResult {
@@ -164,11 +181,17 @@ export async function callGeminiInteraction(
 
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    if (options.signal?.aborted) {
+      throw new AuditAbortedError();
+    }
     try {
-      // @google/genai v3.5+ Interactions API 호출
-      const interaction = await ai.interactions.create(
+      // @google/genai v3.5+ Interactions API 호출 (AbortSignal 레이스 지원)
+      const createPromise = ai.interactions.create(
         requestPayload as Parameters<typeof ai.interactions.create>[0]
       );
+      const interaction = options.signal
+        ? await raceWithAbort(createPromise, options.signal)
+        : await createPromise;
 
       const outputText = extractOutputText(interaction);
       const codeExecutionLog = extractCodeExecutionLog(interaction);
@@ -180,11 +203,14 @@ export async function callGeminiInteraction(
         totalTokens: usage?.total_tokens,
       };
     } catch (err) {
+      if (isAbortError(err) || options.signal?.aborted) {
+        throw new AuditAbortedError();
+      }
       lastError = err;
       if (isRateLimitError(err) && attempt < maxRetries) {
         const waitMs = Math.min(2000 * Math.pow(2, attempt), 16000);
         options.onRateLimitRetry?.(attempt + 1, waitMs);
-        await sleep(waitMs);
+        await sleepWithAbort(waitMs, options.signal);
         continue;
       }
       throw err;
@@ -236,6 +262,40 @@ export function parseJsonSafely<T>(rawText: string): T {
   return JSON.parse(clean) as T;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(new AuditAbortedError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new AuditAbortedError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new AuditAbortedError());
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new AuditAbortedError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }

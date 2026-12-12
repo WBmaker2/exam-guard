@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -10,13 +11,17 @@ import {
   Lock,
   Play,
   Shield,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Upload,
   X,
 } from 'lucide-react';
+import { estimateAuditWorkload } from '../services/gemini/auditEstimator';
 import { DEFAULT_AUDIT_MODEL } from '../services/gemini/geminiClient';
-import type { ExamSetupConfig, PipelineProgress } from '../types/examAudit';
+import { SUBJECT_PROFILES, inferSubjectProfile } from '../services/gemini/subjectProfiles';
+import type { ExamSetupConfig, PipelineProgress, SubjectProfileId } from '../types/examAudit';
 
 interface UploadAndSetupPanelProps {
   securityAccepted: boolean;
@@ -24,8 +29,10 @@ interface UploadAndSetupPanelProps {
   config: ExamSetupConfig;
   onUpdateConfig: <K extends keyof ExamSetupConfig>(key: K, value: ExamSetupConfig[K]) => void;
   selectedFile: File | null;
+  hwpxItemCount?: number;
   onSelectFile: (file: File | null) => void;
   onStartAudit: () => void;
+  onAbortAudit: () => void;
   onLoadDemo: () => void;
   isImportingBlueprint: boolean;
   onImportBlueprintFile: (file: File) => void;
@@ -57,8 +64,10 @@ export function UploadAndSetupPanel({
   config,
   onUpdateConfig,
   selectedFile,
+  hwpxItemCount = 0,
   onSelectFile,
   onStartAudit,
+  onAbortAudit,
   onLoadDemo,
   isImportingBlueprint,
   onImportBlueprintFile,
@@ -77,7 +86,30 @@ export function UploadAndSetupPanel({
     progress.stage === 'uploading' ||
     progress.stage === 'stage1_parsing' ||
     progress.stage === 'stage2_auditing' ||
-    progress.stage === 'stage3_blueprint';
+    progress.stage === 'stage3_blueprint' ||
+    progress.stage === 'stage4_rubric' ||
+    progress.stage === 'double_checking';
+
+  const costEstimate = useMemo(() => {
+    if (!selectedFile) return null;
+    return estimateAuditWorkload({
+      fileSizeBytes: selectedFile.size,
+      itemCountHint: hwpxItemCount || config.blueprintExpectations.length || undefined,
+      model: config.model,
+      apiTier: config.apiTier,
+      hasRubricText: Boolean(config.rubricText.trim()),
+      autoDoubleCheckCritical: config.autoDoubleCheckCritical,
+      isHwpxSource: selectedFile.name.toLowerCase().endsWith('.hwpx'),
+    });
+  }, [
+    selectedFile,
+    hwpxItemCount,
+    config.blueprintExpectations.length,
+    config.model,
+    config.apiTier,
+    config.rubricText,
+    config.autoDoubleCheckCritical,
+  ]);
 
   const handleFileChange = (files: FileList | null) => {
     if (!securityAccepted) {
@@ -134,10 +166,10 @@ export function UploadAndSetupPanel({
         </button>
       </div>
 
-      {/* 원안지 PDF / 이미지 드롭존 */}
+      {/* 원안지 PDF / 이미지 / HWPX 드롭존 */}
       <div className="mt-4">
         <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-          1. 출제 원안지 파일 (PDF 또는 문항 이미지)
+          1. 출제 원안지 파일 (PDF, 문항 이미지, 또는 한글 .hwpx 직접 입력)
         </label>
         <div
           onDragOver={(e) => {
@@ -159,7 +191,7 @@ export function UploadAndSetupPanel({
           <input
             ref={fileInputRef}
             type="file"
-            accept="application/pdf,image/png,image/jpeg,image/webp"
+            accept="application/pdf,image/png,image/jpeg,image/webp,.hwpx"
             disabled={!securityAccepted || isRunning}
             onChange={(e) => handleFileChange(e.target.files)}
             className="sr-only"
@@ -387,7 +419,11 @@ export function UploadAndSetupPanel({
               id="exam-subject"
               list="subject-presets"
               value={config.subject}
-              onChange={(e) => onUpdateConfig('subject', e.target.value)}
+              onChange={(e) => {
+                const nextSubj = e.target.value;
+                onUpdateConfig('subject', nextSubj);
+                onUpdateConfig('subjectProfile', inferSubjectProfile(nextSubj));
+              }}
               placeholder="수학Ⅰ"
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
             />
@@ -438,6 +474,50 @@ export function UploadAndSetupPanel({
             placeholder="비워두면 공란 출력"
             className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400"
           />
+        </div>
+
+        <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+          <div>
+            <label htmlFor="subject-profile" className="block text-xs font-semibold text-slate-700 mb-1">
+              교과별 특화 검토 프로필
+            </label>
+            <select
+              id="subject-profile"
+              value={config.subjectProfile}
+              onChange={(e) => onUpdateConfig('subjectProfile', e.target.value as SubjectProfileId)}
+              data-testid="subject-profile-select"
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
+            >
+              {Object.values(SUBJECT_PROFILES).map((prof) => (
+                <option key={prof.id} value={prof.id}>
+                  {prof.label}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-[11px] text-slate-500">
+              {SUBJECT_PROFILES[config.subjectProfile].description}
+            </p>
+          </div>
+
+          <div className="flex flex-col justify-center">
+            <label className="flex cursor-pointer items-start gap-2 text-xs font-semibold text-slate-800">
+              <input
+                type="checkbox"
+                checked={config.autoDoubleCheckCritical}
+                onChange={(e) => onUpdateConfig('autoDoubleCheckCritical', e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded accent-[#1E3A5F]"
+              />
+              <span className="inline-flex flex-col">
+                <span className="inline-flex items-center gap-1">
+                  <ShieldCheck className="h-3.5 w-3.5 text-rose-700" aria-hidden="true" />
+                  CRITICAL 이슈 상위 모델 자동 더블체크
+                </span>
+                <span className="mt-0.5 text-[11px] font-normal text-slate-500">
+                  치명 결함 문항만 gemini-4-hydrogen으로 2차 교차 검증해 오탐을 최소화합니다.
+                </span>
+              </span>
+            </label>
+          </div>
         </div>
       </div>
 
@@ -561,18 +641,68 @@ export function UploadAndSetupPanel({
         </div>
       </div>
 
-      {/* 실행 버튼 & 진행 상태 */}
-      <div className="mt-5 flex flex-col gap-3">
-        <button
-          type="button"
-          onClick={onStartAudit}
-          disabled={isRunning || !securityAccepted}
-          data-testid="start-audit-btn"
-          className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#1E3A5F] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#162D4A] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+      {/* 5. 서술형·논술형 채점기준표(루브릭) 입력 */}
+      <div className="mt-3">
+        <label htmlFor="rubric-input" className="block text-xs font-semibold text-slate-700 mb-1">
+          5. 서술형·논술형 채점기준표(루브릭) (선택 — 부분점수 논란·가상 학생 답안 3종 모의 채점)
+        </label>
+        <textarea
+          id="rubric-input"
+          rows={3}
+          value={config.rubricText}
+          onChange={(e) => onUpdateConfig('rubricText', e.target.value)}
+          placeholder={'[서술형 1] (10점)\n- 핵심 식 도출: 4점 / 풀이 전개: 3점 / 최종 답: 3점'}
+          className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400"
+        />
+      </div>
+
+      {/* 실행 전 예상 소요 시간·토큰·비용 추정 스트립 */}
+      {costEstimate && (
+        <div
+          data-testid="audit-cost-estimate"
+          className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-700 tabular-nums"
         >
-          <Play className="h-4 w-4" aria-hidden="true" />
-          <span>{isRunning ? '3단계 정밀 출제 검토 진행 중...' : '3단계 정밀 출제 검토 시작'}</span>
-        </button>
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            <Clock className="h-3.5 w-3.5 text-[#1E3A5F]" aria-hidden="true" />
+            예상 약 {costEstimate.estimatedSecondsMin}~{costEstimate.estimatedSecondsMax}초 ·{' '}
+            {costEstimate.estimatedBatches}배치
+            {costEstimate.usesChunkedStage1 ? ' (대용량 5쪽 분할 파싱 적용)' : ''}
+          </span>
+          <span className="font-semibold text-slate-900">
+            예상 토큰 ~{Math.round((costEstimate.estimatedInputTokens + costEstimate.estimatedOutputTokens) / 1000)}k ·{' '}
+            {costEstimate.isFreeTier
+              ? '무료 티어 (₩0)'
+              : `약 ₩${costEstimate.estimatedCostKrw.toLocaleString('ko-KR')} ($${costEstimate.estimatedCostUsd.toFixed(4)})`}
+          </span>
+        </div>
+      )}
+
+      {/* 실행 버튼 & 중단 버튼 & 진행 상태 */}
+      <div className="mt-4 flex flex-col gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onStartAudit}
+            disabled={isRunning || !securityAccepted}
+            data-testid="start-audit-btn"
+            className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#1E3A5F] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#162D4A] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+          >
+            <Play className="h-4 w-4" aria-hidden="true" />
+            <span>{isRunning ? '정밀 출제 검토 진행 중...' : '정밀 출제 검토 시작'}</span>
+          </button>
+
+          {isRunning && (
+            <button
+              type="button"
+              onClick={onAbortAudit}
+              data-testid="abort-audit-btn"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800 hover:bg-red-100"
+            >
+              <Square className="h-4 w-4 fill-current" aria-hidden="true" />
+              <span>중단</span>
+            </button>
+          )}
+        </div>
 
         {progress.stage !== 'idle' && (
           <div

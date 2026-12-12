@@ -44,7 +44,7 @@ export function SessionManagerBar({
           <input
             ref={importInputRef}
             type="file"
-            accept=".json,.examguard.json,application/json"
+            accept=".json,.examguard.json,.enc,.examguard.enc,application/json"
             onChange={(e) => handleFileChange(e.target.files)}
             className="sr-only"
             data-testid="import-session-input"
@@ -56,7 +56,7 @@ export function SessionManagerBar({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>세션 파일(.examguard.json) 불러오기</span>
+            <span>세션 파일(.json / .enc) 불러오기</span>
           </button>
 
           {savedSessions.length > 0 && (

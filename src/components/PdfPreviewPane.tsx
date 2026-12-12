@@ -10,17 +10,25 @@ import {
   EyeOff,
   FileText,
   Hand,
+  MapPin,
+  ScanSearch,
   SquareDashedBottom,
   Trash2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { locateExamItemPinsOnPage } from '../services/pdf/pdfItemLocator';
+import { detectPiiMaskBoxesOnPdfPage } from '../services/pdf/pdfPiiDetector';
 import type {
   CustomMaskRect,
+  ExamItemAudit,
   ExamMetaVerification,
   NormalizedPdfRect,
+  ParsedExamItem,
+  PdfItemPin,
   RoiCropSelection,
 } from '../types/examAudit';
+import { MathText } from './MathText';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -28,8 +36,11 @@ type CanvasToolMode = 'view' | 'mask' | 'roi';
 
 interface PdfPreviewPaneProps {
   file: File | null;
+  hwpxPreviewItems?: ParsedExamItem[];
+  audits?: ExamItemAudit[];
   currentPage: number;
   onPageChange: (page: number) => void;
+  onSelectItemPin?: (itemNumber: string) => void;
   highlightedItemNumber: string | null;
   maskHeaderEnabled: boolean;
   maskTopPercent: number;
@@ -38,6 +49,7 @@ interface PdfPreviewPaneProps {
   maskFooterPercent: number;
   customMaskBoxes: CustomMaskRect[];
   onAddCustomMaskBox: (rect: NormalizedPdfRect, page: number | 'all') => void;
+  onAddAutoDetectedMasks: (boxes: CustomMaskRect[]) => void;
   onRemoveCustomMaskBox: (id: string) => void;
   onToggleCustomMaskScope: (id: string, currentPage: number) => void;
   activeRoiCrop: RoiCropSelection | null;
@@ -48,8 +60,11 @@ interface PdfPreviewPaneProps {
 
 export function PdfPreviewPane({
   file,
+  hwpxPreviewItems = [],
+  audits = [],
   currentPage,
   onPageChange,
+  onSelectItemPin,
   highlightedItemNumber,
   maskHeaderEnabled,
   maskTopPercent,
@@ -58,6 +73,7 @@ export function PdfPreviewPane({
   maskFooterPercent,
   customMaskBoxes,
   onAddCustomMaskBox,
+  onAddAutoDetectedMasks,
   onRemoveCustomMaskBox,
   onToggleCustomMaskScope,
   activeRoiCrop,
@@ -73,10 +89,15 @@ export function PdfPreviewPane({
   const [zoom, setZoom] = useState<number>(1.0);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [isLoadingDoc, setIsLoadingDoc] = useState(false);
+  const [isScanningPii, setIsScanningPii] = useState(false);
+  const [piiScanNotice, setPiiScanNotice] = useState<string | null>(null);
+  const [itemPins, setItemPins] = useState<PdfItemPin[]>([]);
 
   const [toolMode, setToolMode] = useState<CanvasToolMode>('view');
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(null);
+
+  const isHwpxFile = Boolean(file?.name.toLowerCase().endsWith('.hwpx'));
 
   // 파일 변경 시 PDF 또는 이미지 로드
   useEffect(() => {
@@ -85,11 +106,12 @@ export function PdfPreviewPane({
     let objectUrl: string | null = null;
 
     setRenderError(null);
+    setPiiScanNotice(null);
     setPdfDoc(null);
     setImageUrl(null);
     setNumPages(0);
 
-    if (!file) return;
+    if (!file || file.name.toLowerCase().endsWith('.hwpx')) return;
 
     if (file.type.startsWith('image/')) {
       objectUrl = URL.createObjectURL(file);
@@ -174,6 +196,62 @@ export function PdfPreviewPane({
       }
     };
   }, [pdfDoc, currentPage, zoom]);
+
+  // 현재 페이지의 검토 문항 위치 핀(Pin) 자동 계산
+  useEffect(() => {
+    let cancelled = false;
+    if (!pdfDoc || audits.length === 0) {
+      setItemPins([]);
+      return;
+    }
+
+    const pageItems = audits
+      .filter((a) => a.pageNumber === currentPage && a.severity !== 'PASS')
+      .map((a) => a.itemNumber);
+
+    if (pageItems.length === 0) {
+      setItemPins([]);
+      return;
+    }
+
+    const safePage = Math.min(Math.max(1, currentPage), pdfDoc.numPages);
+    pdfDoc
+      .getPage(safePage)
+      .then((page) => locateExamItemPinsOnPage(page, safePage, pageItems))
+      .then((pins) => {
+        if (!cancelled) setItemPins(pins);
+      })
+      .catch(() => {
+        if (!cancelled) setItemPins([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc, currentPage, audits]);
+
+  const handleAutoDetectPii = async () => {
+    if (!pdfDoc) return;
+    setIsScanningPii(true);
+    setPiiScanNotice(null);
+    try {
+      const safePage = Math.min(Math.max(1, currentPage), pdfDoc.numPages);
+      const page = await pdfDoc.getPage(safePage);
+      const boxes = await detectPiiMaskBoxesOnPdfPage(page, safePage);
+      if (boxes.length > 0) {
+        onAddAutoDetectedMasks(boxes);
+        setPiiScanNotice(`${safePage}쪽에서 기관정보·출제자 키워드 ${boxes.length}곳을 자동 마스킹했습니다.`);
+      } else {
+        setPiiScanNotice(
+          '텍스트 레이어에서 기관정보 키워드가 감지되지 않았습니다. (스캔 PDF는 상단 헤더 마스킹 또는 드래그 마스킹을 이용하세요.)'
+        );
+      }
+    } catch {
+      setPiiScanNotice('기관정보 자동 스캔 중 오류가 발생했습니다.');
+    } finally {
+      setIsScanningPii(false);
+    }
+  };
 
   const getNormalizedPoint = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = stageRef.current;
@@ -365,7 +443,7 @@ export function PdfPreviewPane({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {numPages > 0 && (
+            {!isHwpxFile && numPages > 0 && (
               <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-1 py-0.5">
                 <button
                   type="button"
@@ -394,34 +472,36 @@ export function PdfPreviewPane({
               </div>
             )}
 
-            <div className="flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-1 py-0.5">
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.max(0.6, Math.round((z - 0.15) * 100) / 100))}
-                aria-label="축소"
-                className="rounded p-1 text-slate-600 hover:bg-slate-100"
-              >
-                <ZoomOut className="h-3.5 w-3.5" />
-              </button>
-              <span className="w-9 text-center text-[11px] font-medium tabular-nums text-slate-600">
-                {Math.round(zoom * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.min(2.0, Math.round((z + 0.15) * 100) / 100))}
-                aria-label="확대"
-                className="rounded p-1 text-slate-600 hover:bg-slate-100"
-              >
-                <ZoomIn className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            {!isHwpxFile && (
+              <div className="flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-1 py-0.5">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.6, Math.round((z - 0.15) * 100) / 100))}
+                  aria-label="축소"
+                  className="rounded p-1 text-slate-600 hover:bg-slate-100"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <span className="w-9 text-center text-[11px] font-medium tabular-nums text-slate-600">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(2.0, Math.round((z + 0.15) * 100) / 100))}
+                  aria-label="확대"
+                  className="rounded p-1 text-slate-600 hover:bg-slate-100"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Track 3: 자유 마스킹 / 도표 ROI 크롭 모드 바 */}
-        {file && (
+        {/* Track 3 & PII 자동탐지: 자유 마스킹 / 도표 ROI 크롭 모드 바 */}
+        {file && !isHwpxFile && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3.5 py-1.5 text-[11px]">
-            <div className="flex items-center gap-1" role="group" aria-label="캔버스 도구 모드">
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="캔버스 도구 모드">
               <button
                 type="button"
                 onClick={() => setToolMode('view')}
@@ -465,17 +545,42 @@ export function PdfPreviewPane({
                 <Crop className="h-3 w-3" aria-hidden="true" />
                 <span>도표 크롭(ROI)</span>
               </button>
+
+              {pdfDoc && (
+                <button
+                  type="button"
+                  disabled={isScanningPii}
+                  onClick={handleAutoDetectPii}
+                  data-testid="pdf-auto-pii-btn"
+                  title="현재 페이지 텍스트에서 학교명·출제교사·고사명 키워드를 자동 탐지해 마스킹 박스를 추가합니다."
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  <ScanSearch className="h-3 w-3" aria-hidden="true" />
+                  <span>{isScanningPii ? '탐지 중...' : '기관정보 자동탐지'}</span>
+                </button>
+              )}
             </div>
 
             <span className="text-slate-500">
               {toolMode === 'mask'
-                ? '가릴 영역을 마우스로 드래그하세요'
+                ? '가릴 영역을 드래그하세요'
                 : toolMode === 'roi'
-                  ? '확대 검산할 도표·그래프 영역을 드래그하세요'
+                  ? '확대할 도표 영역을 드래그하세요'
                   : activeRoiCrop
                     ? `ROI 캡처됨 (${activeRoiCrop.pageNumber}쪽)`
-                    : '드래그 마스킹 · 도표 크롭 지원'}
+                    : itemPins.length > 0
+                      ? `이슈 핀 ${itemPins.length}개`
+                      : '마스킹·크롭 지원'}
             </span>
+          </div>
+        )}
+
+        {piiScanNotice && (
+          <div
+            data-testid="pii-scan-notice"
+            className="border-b border-amber-200 bg-amber-50/70 px-3.5 py-1.5 text-[11px] text-amber-950"
+          >
+            {piiScanNotice}
           </div>
         )}
 
@@ -519,9 +624,56 @@ export function PdfPreviewPane({
               </div>
               <p className="text-sm font-medium text-slate-700">업로드된 원안지 파일이 없습니다</p>
               <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-500">
-                우측 패널에서 지필평가 PDF 또는 이미지를 선택하거나 샘플 모의 원안지를 불러오면 이곳에 실시간
-                렌더링됩니다.
+                우측 패널에서 지필평가 PDF, 이미지 또는 한글(.hwpx) 원안지를 선택하거나 샘플 모의 원안지를
+                불러오면 이곳에 실시간 표시됩니다.
               </p>
+            </div>
+          ) : isHwpxFile ? (
+            <div
+              data-testid="hwpx-exam-preview"
+              className="space-y-2.5 rounded-lg border border-slate-200 bg-white p-4 text-xs"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <span className="font-bold text-slate-900">한글(.hwpx) 원안지 직접 파싱 미리보기</span>
+                <span className="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 tabular-nums">
+                  {hwpxPreviewItems.length}문항 원문 추출됨
+                </span>
+              </div>
+              {hwpxPreviewItems.length === 0 ? (
+                <p className="text-slate-500">HWPX 원안지 문항을 읽는 중...</p>
+              ) : (
+                <ul className="space-y-2.5">
+                  {hwpxPreviewItems.map((it) => (
+                    <li
+                      key={it.itemNumber}
+                      className={`rounded-lg border p-2.5 ${
+                        highlightedItemNumber === it.itemNumber
+                          ? 'border-blue-500 bg-blue-50/40'
+                          : 'border-slate-200 bg-slate-50/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-semibold text-slate-900 mb-1">
+                        <span>
+                          {it.itemNumber}번 ({it.itemType})
+                        </span>
+                        <span className="tabular-nums text-slate-600">{it.points}점</span>
+                      </div>
+                      <p className="text-slate-800 leading-relaxed">
+                        <MathText text={it.stem} />
+                      </p>
+                      {it.choices.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-700">
+                          {it.choices.map((c) => (
+                            <span key={c.label}>
+                              ({c.label}) <MathText text={c.text} />
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           ) : renderError ? (
             <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-800">
@@ -616,6 +768,42 @@ export function PdfPreviewPane({
                   </div>
                 </div>
               ))}
+
+              {/* 검토 이슈 문항 위치 핀(Pin) 오버레이 */}
+              {toolMode === 'view' &&
+                itemPins.map((pin) => {
+                  const audit = audits.find((a) => a.itemNumber === pin.itemNumber);
+                  if (!audit) return null;
+                  const pinCls =
+                    audit.severity === 'CRITICAL'
+                      ? 'bg-red-600 text-white border-white'
+                      : audit.severity === 'WARNING'
+                        ? 'bg-amber-500 text-white border-white'
+                        : 'bg-blue-600 text-white border-white';
+                  const isActive = highlightedItemNumber === pin.itemNumber;
+                  return (
+                    <button
+                      key={`pin-${pin.itemNumber}`}
+                      type="button"
+                      data-testid={`pdf-item-pin-${pin.itemNumber}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectItemPin?.(pin.itemNumber);
+                      }}
+                      style={{
+                        left: `${Math.max(1, pin.x * 100 - 2)}%`,
+                        top: `${pin.y * 100}%`,
+                      }}
+                      title={`${pin.itemNumber}번 (${audit.severity}) 이슈 위치`}
+                      className={`absolute inline-flex items-center gap-0.5 rounded-full border-2 px-1.5 py-0.5 text-[10px] font-bold shadow-md transition-transform hover:scale-105 ${pinCls} ${
+                        isActive ? 'ring-2 ring-blue-500 scale-105' : ''
+                      }`}
+                    >
+                      <MapPin className="h-2.5 w-2.5" aria-hidden="true" />
+                      <span>{pin.itemNumber}</span>
+                    </button>
+                  );
+                })}
 
               {/* 현재 캡처된 ROI 영역 표시 */}
               {activeRoiCrop && activeRoiCrop.pageNumber === currentPage && (
