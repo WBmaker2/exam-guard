@@ -14,10 +14,8 @@ export interface AuditCostEstimate {
   isFreeTier: boolean;
 }
 
-const KRW_PER_USD = 1400;
-
 /**
- * 실행 전 파일 크기·예상 페이지·모델·티어를 기반으로 예상 토큰, 소요 시간, 비용을 추정합니다.
+ * 실행 전 파일 크기·예상 페이지·모델을 기반으로 예상 토큰과 소요 시간을 추정합니다. (무료 티어 전용)
  */
 export function estimateAuditWorkload(params: {
   fileSizeBytes: number;
@@ -59,17 +57,10 @@ export function estimateAuditWorkload(params: {
   const estimatedOutputTokens =
     stage1Output + stage2Output + stage3Output + stage4Output + Math.round(doubleCheckBonus * 0.6);
 
-  // 모델별 1M 토큰당 대략적 단가 (USD, 참고 추정치)
-  const isHydrogen = params.model.includes('hydrogen');
-  const inputRatePer1M = isHydrogen ? 0.5 : 0.1;
-  const outputRatePer1M = isHydrogen ? 2.0 : 0.4;
-
+  // 무료 티어 전용(₩0)
   const isFreeTier = params.apiTier === 'free';
-  const rawCostUsd =
-    (estimatedInputTokens / 1_000_000) * inputRatePer1M +
-    (estimatedOutputTokens / 1_000_000) * outputRatePer1M;
-  const estimatedCostUsd = isFreeTier ? 0 : Math.round(rawCostUsd * 10000) / 10000;
-  const estimatedCostKrw = isFreeTier ? 0 : Math.max(1, Math.round(rawCostUsd * KRW_PER_USD));
+  const estimatedCostUsd = 0;
+  const estimatedCostKrw = 0;
 
   const baseSec = (params.isHwpxSource ? 2 : usesChunkedStage1 ? estimatedPages * 1.4 : 6) + estimatedBatches * 5.5 + 5 + (params.hasRubricText ? 5 : 0);
   const estimatedSecondsMin = Math.max(6, Math.round(baseSec * 0.75));

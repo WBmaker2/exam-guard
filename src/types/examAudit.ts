@@ -1,4 +1,4 @@
-export type ApiTier = 'free' | 'paid' | 'institutional';
+export type ApiTier = 'free';
 
 export type SubjectProfileId = 'stem' | 'korean' | 'english' | 'social' | 'general';
 

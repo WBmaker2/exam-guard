@@ -1,48 +1,27 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ExternalLink,
+  KeyRound,
+  Lock,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
 import type { ApiTier } from '../types/examAudit';
+
+export const GOOGLE_AI_STUDIO_API_KEY_URL = 'https://aistudio.google.com/apikey';
 
 interface SecurityNoticeModalProps {
   open: boolean;
   alreadyAccepted: boolean;
-  initialTier: ApiTier;
   onConfirm: (tier: ApiTier) => void;
   onClose: () => void;
 }
 
-const TIER_OPTIONS: Array<{
-  value: ApiTier;
-  label: string;
-  badge: string;
-  description: string;
-}> = [
-  {
-    value: 'free',
-    label: '무료 티어 (Free Tier API 키)',
-    badge: '형성·모의평가 전용',
-    description:
-      '입력 데이터가 Google 서비스 개선에 활용될 수 있으므로, 정기고사 원안지가 아닌 형성평가·모의평가·기출 변형·수행평가 문항 검토에만 사용합니다.',
-  },
-  {
-    value: 'paid',
-    label: '유료 티어 (Paid Tier API 키)',
-    badge: '데이터 미학습 보장',
-    description:
-      'Google Cloud 결제 계정이 연동된 유료 API 키 환경입니다. API 입력 데이터는 모델 학습에 사용되지 않으며, 로컬 헤더 마스킹과 store=false가 기본 적용됩니다.',
-  },
-  {
-    value: 'institutional',
-    label: '기관 승인 환경 (학교/교육청 계약)',
-    badge: '기관 보안 정책 준수',
-    description:
-      '소속 기관의 보안 심의 및 데이터 처리 협약을 거친 승인 키 환경입니다. 출제 보안 지침에 따라 헤더 마스킹 후 검토합니다.',
-  },
-];
-
 export function SecurityNoticeModal({
   open,
   alreadyAccepted,
-  initialTier,
   onConfirm,
   onClose,
 }: SecurityNoticeModalProps) {
@@ -50,14 +29,9 @@ export function SecurityNoticeModal({
   const titleId = useId();
   const blockNoticeId = useId();
 
-  const [selectedTier, setSelectedTier] = useState<ApiTier>(initialTier);
   const [ackConfidential, setAckConfidential] = useState(alreadyAccepted);
   const [ackLocalMasking, setAckLocalMasking] = useState(alreadyAccepted);
   const [cancelBlockedNotice, setCancelBlockedNotice] = useState(false);
-
-  useEffect(() => {
-    setSelectedTier(initialTier);
-  }, [initialTier]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -85,7 +59,7 @@ export function SecurityNoticeModal({
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     if (!canSubmit) return;
-    onConfirm(selectedTier);
+    onConfirm('free');
   };
 
   return (
@@ -104,11 +78,11 @@ export function SecurityNoticeModal({
           </div>
           <div className="min-w-0">
             <h1 id={titleId} className="text-base font-bold tracking-tight text-slate-900">
-              학교 지필평가 출제 보안(대외비) 준수 및 API 티어 확인
+              학교 지필평가 출제 보안(대외비) 준수 및 무료 티어 확인
             </h1>
             <p className="mt-0.5 text-xs leading-relaxed text-slate-700">
-              정기고사(중간·기말고사) 출제 원안지는 엄격한 보안 관리 대상입니다. 파일을 업로드하기 전에
-              사용 중인 Gemini API 티어와 보안 수칙을 반드시 확인해 주세요.
+              본 앱은 <strong>Google AI Studio 무료 티어(Free Tier) API 키 전용</strong>으로 동작합니다.
+              파일을 업로드하기 전에 아래 보안 수칙을 반드시 확인해 주세요.
             </p>
           </div>
         </div>
@@ -122,11 +96,12 @@ export function SecurityNoticeModal({
               <ul className="space-y-1 leading-relaxed">
                 <li>
                   <strong>무료 티어(Free Tier) API 키</strong>는 Google 서비스 개선에 입력 데이터가 활용될 수 있으므로{' '}
-                  <strong>실제 정기고사 원안지 업로드를 금지</strong>합니다. (형성평가·모의평가·기출 변형 검토용)
+                  <strong>실제 정기고사(중간·기말고사) 원안지 업로드를 금지</strong>합니다. (형성평가·모의평가·기출
+                  변형·수행평가 검토 전용)
                 </li>
                 <li>
-                  실제 정기고사 사전 검토 시에는 <strong>데이터 미학습이 보장되는 Paid Tier(유료 결제)</strong> 또는
-                  기관 승인 환경을 사용하고, <strong>로컬 상단 헤더 마스킹</strong>을 활성화하십시오.
+                  문항 검토 전 <strong>로컬 상단 헤더 마스킹</strong>을 활성화하여 학교명·학년·출제교사명 등
+                  민감 정보를 브라우저에서 먼저 가려 주십시오.
                 </li>
                 <li>
                   본 앱은 모든 API 요청에 <code className="rounded bg-amber-100 px-1 py-0.5 text-[11px]">store: false</code>를
@@ -136,51 +111,51 @@ export function SecurityNoticeModal({
             </div>
           </div>
 
-          {/* API Tier Selection */}
-          <fieldset className="space-y-2">
-            <legend className="text-xs font-semibold text-slate-900">
-              현재 사용 예정인 Gemini API 티어 선택
-            </legend>
-            <div className="space-y-1.5">
-              {TIER_OPTIONS.map((option) => {
-                const isSelected = selectedTier === option.value;
-                return (
-                  <label
-                    key={option.value}
-                    className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors ${
-                      isSelected
-                        ? 'border-blue-600 bg-blue-50/60'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="api-tier"
-                      value={option.value}
-                      checked={isSelected}
-                      onChange={() => setSelectedTier(option.value)}
-                      className="mt-0.5 h-4 w-4 accent-blue-700"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold text-slate-900">{option.label}</span>
-                        <span
-                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                            option.value === 'free'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-emerald-100 text-emerald-800'
-                          }`}
-                        >
-                          {option.badge}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-600">{option.description}</p>
-                    </div>
-                  </label>
-                );
-              })}
+          {/* Fixed Free Tier Card */}
+          <div className="space-y-2">
+            <p className="text-xs font-semibold text-slate-900">적용 중인 Gemini API 티어</p>
+            <div className="rounded-lg border border-blue-600 bg-blue-50/60 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-slate-900">
+                  무료 티어 전용 (Free Tier API 키 · ₩0)
+                </span>
+                <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                  형성·모의평가 전용
+                </span>
+              </div>
+              <p className="mt-1 text-[11.5px] leading-relaxed text-slate-600">
+                유료 결제 계정 연동 없이 Google AI Studio 무료 API 키만으로 이용할 수 있습니다. 정기고사 원안지가
+                아닌 형성평가·모의평가·기출 변형·수행평가 문항 검토에만 사용해 주세요.
+              </p>
             </div>
-          </fieldset>
+          </div>
+
+          {/* Google AI Studio API Key Guide Link */}
+          <div className="rounded-lg border border-blue-200 bg-slate-50 p-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                  <KeyRound className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                  <span>Google AI Studio 무료 API 키가 필요하신가요?</span>
+                </p>
+                <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-600">
+                  구글 계정 로그인 → <strong>API 키 만들기(Create API key)</strong> 클릭 → 발급된{' '}
+                  <code className="rounded bg-slate-200/80 px-1 py-0.5 text-[11px]">AIzaSy...</code> 키를 복사해 입력란에
+                  붙여넣으세요.
+                </p>
+              </div>
+              <a
+                href={GOOGLE_AI_STUDIO_API_KEY_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="modal-aistudio-apikey-link"
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800"
+              >
+                <span>무료 API 키 발급받기</span>
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+            </div>
+          </div>
 
           {/* Mandatory Checkboxes */}
           <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3.5">

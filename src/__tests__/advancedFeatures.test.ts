@@ -73,7 +73,7 @@ describe('교과별 특화 프로필 & 비용 추정 & 대용량 청킹', () => 
     ]);
   });
 
-  it('실행 전 예상 비용·시간 추정기가 무료/유료 티어와 8쪽 초과 청킹 여부를 반영한다', () => {
+  it('실행 전 예상 비용·시간 추정기가 무료 티어 전용(₩0)과 8쪽 초과 청킹 여부를 반영한다', () => {
     const freeEst = estimateAuditWorkload({
       fileSizeBytes: 800 * 1024,
       pageCount: 4,
@@ -82,19 +82,23 @@ describe('교과별 특화 프로필 & 비용 추정 & 대용량 청킹', () => 
       hasRubricText: false,
       autoDoubleCheckCritical: false,
     });
+    expect(freeEst.isFreeTier).toBe(true);
     expect(freeEst.estimatedCostUsd).toBe(0);
+    expect(freeEst.estimatedCostKrw).toBe(0);
     expect(freeEst.usesChunkedStage1).toBe(false);
 
-    const paidLargeEst = estimateAuditWorkload({
+    const largeFreeEst = estimateAuditWorkload({
       fileSizeBytes: 3 * 1024 * 1024,
       pageCount: 12,
       model: 'gemini-3.5-flash-lite',
-      apiTier: 'paid',
+      apiTier: 'free',
       hasRubricText: true,
       autoDoubleCheckCritical: true,
     });
-    expect(paidLargeEst.usesChunkedStage1).toBe(true);
-    expect(paidLargeEst.estimatedCostKrw).toBeGreaterThan(0);
+    expect(largeFreeEst.isFreeTier).toBe(true);
+    expect(largeFreeEst.usesChunkedStage1).toBe(true);
+    expect(largeFreeEst.estimatedCostUsd).toBe(0);
+    expect(largeFreeEst.estimatedCostKrw).toBe(0);
   });
 });
 

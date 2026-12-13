@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  ExternalLink,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -18,6 +19,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { GOOGLE_AI_STUDIO_API_KEY_URL } from './SecurityNoticeModal';
 import { estimateAuditWorkload } from '../services/gemini/auditEstimator';
 import { DEFAULT_AUDIT_MODEL } from '../services/gemini/geminiClient';
 import { SUBJECT_PROFILES, inferSubjectProfile } from '../services/gemini/subjectProfiles';
@@ -356,9 +358,21 @@ export function UploadAndSetupPanel({
       {/* API 키 & 기본 정보 */}
       <div className={`mt-4 grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
         <div className="sm:col-span-2">
-          <label htmlFor="gemini-api-key" className="block text-xs font-semibold text-slate-700 mb-1">
-            2. Google AI Studio API 키 (BYOK)
-          </label>
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="gemini-api-key" className="text-xs font-semibold text-slate-700">
+              2. Google AI Studio API 키 (무료 티어 전용 · BYOK)
+            </label>
+            <a
+              href={GOOGLE_AI_STUDIO_API_KEY_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="setup-aistudio-apikey-link"
+              className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-800 transition-colors hover:bg-blue-100"
+            >
+              <span>무료 API 키 발급받기 (Google AI Studio)</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          </div>
           <div className="flex gap-2">
             <div className="relative flex-1">
               <KeyRound
@@ -394,6 +408,10 @@ export function UploadAndSetupPanel({
               <option value="gemini-4-hydrogen">gemini-4-hydrogen (고성능)</option>
             </select>
           </div>
+          <p className="mt-1 text-[11px] text-slate-500">
+            위 <strong>무료 API 키 발급받기</strong> 링크에서 구글 계정으로 무료 키를 바로 생성·복사해 붙여넣으세요.
+            키는 브라우저 메모리에만 유지됩니다.
+          </p>
         </div>
 
         <div>
@@ -670,9 +688,7 @@ export function UploadAndSetupPanel({
           </span>
           <span className="font-semibold text-slate-900">
             예상 토큰 ~{Math.round((costEstimate.estimatedInputTokens + costEstimate.estimatedOutputTokens) / 1000)}k ·{' '}
-            {costEstimate.isFreeTier
-              ? '무료 티어 (₩0)'
-              : `약 ₩${costEstimate.estimatedCostKrw.toLocaleString('ko-KR')} ($${costEstimate.estimatedCostUsd.toFixed(4)})`}
+            무료 티어 전용 (₩0)
           </span>
         </div>
       )}

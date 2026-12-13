@@ -13,7 +13,6 @@ import {
   Settings2,
   Shield,
   ShieldAlert,
-  ShieldCheck,
   Square,
   Trash2,
   Upload,
@@ -51,16 +50,8 @@ type WorkspaceTabId = 'feed' | 'comparison' | 'blueprint' | 'rubric' | 'diff';
 
 const TIER_BADGE: Record<ApiTier, { label: string; cls: string }> = {
   free: {
-    label: '무료 티어 (형성·모의평가 전용)',
+    label: '무료 티어 전용 (형성·모의평가용)',
     cls: 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100',
-  },
-  paid: {
-    label: '유료 티어 (데이터 미학습)',
-    cls: 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100',
-  },
-  institutional: {
-    label: '기관 승인 환경',
-    cls: 'border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100',
   },
 };
 
@@ -235,11 +226,10 @@ export default function App() {
   return (
     <>
       <div className="screen-only-workspace min-h-dvh flex flex-col bg-[#F6F7F9] text-slate-900">
-        {/* 보안 경고 & 티어 확인 네이티브 <dialog> */}
+        {/* 보안 경고 & 무료 티어 확인 네이티브 <dialog> */}
         <SecurityNoticeModal
           open={securityModalOpen}
           alreadyAccepted={securityAccepted}
-          initialTier={config.apiTier}
           onConfirm={acceptSecurityGate}
           onClose={() => setSecurityModalOpen(false)}
         />
@@ -280,11 +270,7 @@ export default function App() {
                 data-testid="tier-status-badge"
                 className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${tierInfo.cls}`}
               >
-                {config.apiTier === 'free' ? (
-                  <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
+                <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{tierInfo.label}</span>
               </button>
 
