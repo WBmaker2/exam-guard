@@ -191,7 +191,7 @@ export function SecurityNoticeModal({
             <p className="text-[11.5px] leading-relaxed text-slate-600">
               구글 계정 로그인 → <strong>API 키 만들기(Create API key)</strong> 클릭 → 발급된{' '}
               <code className="rounded bg-white/90 px-1 py-0.5 text-[11px] border border-slate-200">AIzaSy...</code> 키를
-              복사해 위 입력란에 붙여넣으세요. (나중에 메인 설정에서도 입력·수정 가능)
+              복사해 위 입력란에 붙여넣으세요. (상단 무료 티어 배지를 눌러 언제든 입력·수정 가능)
             </p>
           </div>
 

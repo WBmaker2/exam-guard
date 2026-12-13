@@ -372,7 +372,8 @@ export function useExamAudit() {
       return;
     }
     if (!config.apiKey.trim()) {
-      setErrorMessage('Google AI Studio API 키(BYOK)를 입력해 주세요.');
+      setErrorMessage('상단 [무료 티어 · API 키 설정] 팝업에서 Google AI Studio API 키를 입력해 주세요.');
+      setSecurityModalOpen(true);
       return;
     }
 
@@ -597,8 +598,9 @@ export function useExamAudit() {
       if (!result) return;
       if (!config.apiKey.trim()) {
         setErrorMessage(
-          'AI 정밀 재검산을 실행하려면 상단 [설정]에서 Google AI Studio API 키를 입력해 주세요. (정답표 수정만 반영하려면 [정답표만 즉시 재대조]를 사용하세요.)'
+          'AI 정밀 재검산을 실행하려면 상단 [무료 티어 · API 키 설정] 팝업에서 Google AI Studio API 키를 입력해 주세요. (정답표 수정만 반영하려면 [정답표만 즉시 재대조]를 사용하세요.)'
         );
+        setSecurityModalOpen(true);
         return;
       }
 
@@ -671,7 +673,8 @@ export function useExamAudit() {
     async (itemNumber: string) => {
       if (!result) return;
       if (!config.apiKey.trim()) {
-        setErrorMessage('2차 교차 더블체크를 실행하려면 Google AI Studio API 키를 입력해 주세요.');
+        setErrorMessage('2차 교차 더블체크를 실행하려면 상단 [무료 티어 · API 키 설정] 팝업에서 Google AI Studio API 키를 입력해 주세요.');
+        setSecurityModalOpen(true);
         return;
       }
       const parsedItem = result.parsedItems.find(

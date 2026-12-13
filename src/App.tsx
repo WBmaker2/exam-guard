@@ -269,10 +269,15 @@ export default function App() {
                 type="button"
                 onClick={() => setSecurityModalOpen(true)}
                 data-testid="tier-status-badge"
+                title="클릭하여 보안 수칙 확인 및 Google AI Studio 무료 API 키를 입력·변경합니다."
                 className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${tierInfo.cls}`}
               >
                 <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{tierInfo.label}</span>
+                <span>
+                  {config.apiKey.trim()
+                    ? '무료 티어 · API 키 연결됨 (gemini-3.5-flash-lite)'
+                    : '무료 티어 · API 키 설정'}
+                </span>
               </button>
 
               <button

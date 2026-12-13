@@ -2,12 +2,8 @@ import { useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
-  ExternalLink,
-  Eye,
-  EyeOff,
   FileSpreadsheet,
   FileUp,
-  KeyRound,
   Loader2,
   Lock,
   Play,
@@ -19,9 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { GOOGLE_AI_STUDIO_API_KEY_URL } from './SecurityNoticeModal';
 import { estimateAuditWorkload } from '../services/gemini/auditEstimator';
-import { DEFAULT_AUDIT_MODEL } from '../services/gemini/geminiClient';
 import { SUBJECT_PROFILES, inferSubjectProfile } from '../services/gemini/subjectProfiles';
 import type { ExamSetupConfig, PipelineProgress, SubjectProfileId } from '../types/examAudit';
 
@@ -80,7 +74,6 @@ export function UploadAndSetupPanel({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
   const blueprintFileInputRef = useRef<HTMLInputElement>(null);
-  const [showApiKey, setShowApiKey] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
   const isRunning =
@@ -355,63 +348,8 @@ export function UploadAndSetupPanel({
         </div>
       </div>
 
-      {/* API 키 & 기본 정보 */}
+      {/* 시험 기본 정보 */}
       <div className={`mt-4 grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
-        <div className="sm:col-span-2">
-          <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor="gemini-api-key" className="text-xs font-semibold text-slate-700">
-              2. Google AI Studio API 키 (무료 티어 전용 · BYOK)
-            </label>
-            <a
-              href={GOOGLE_AI_STUDIO_API_KEY_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="setup-aistudio-apikey-link"
-              className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-800 transition-colors hover:bg-blue-100"
-            >
-              <span>무료 API 키 발급받기 (Google AI Studio)</span>
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </a>
-          </div>
-          <div className="flex gap-2">
-            <div className="relative flex-1">
-              <KeyRound
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                aria-hidden="true"
-              />
-              <input
-                id="gemini-api-key"
-                type={showApiKey ? 'text' : 'password'}
-                value={config.apiKey}
-                onChange={(e) => onUpdateConfig('apiKey', e.target.value)}
-                placeholder="AIzaSy... (브라우저 메모리에만 보관, 서버 저장 없음)"
-                autoComplete="off"
-                className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600"
-              />
-              <button
-                type="button"
-                onClick={() => setShowApiKey((v) => !v)}
-                aria-label={showApiKey ? 'API 키 숨기기' : 'API 키 보기'}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-500 hover:bg-slate-100"
-              >
-                {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-
-            <div
-              data-testid="fixed-model-badge"
-              title="본 앱은 무료 티어 최적화를 위해 gemini-3.5-flash-lite 모델로 고정되어 있습니다."
-              className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700"
-            >
-              {DEFAULT_AUDIT_MODEL} (고정)
-            </div>
-          </div>
-          <p className="mt-1 text-[11px] text-slate-500">
-            위 <strong>무료 API 키 발급받기</strong> 링크에서 구글 계정으로 무료 키를 바로 생성·복사해 붙여넣으세요.
-            키는 브라우저 메모리에만 유지됩니다.
-          </p>
-        </div>
-
         <div>
           <label htmlFor="exam-title" className="block text-xs font-semibold text-slate-700 mb-1">
             시험명
@@ -608,7 +546,7 @@ export function UploadAndSetupPanel({
         <div>
           <div className="flex items-center justify-between mb-1">
             <label htmlFor="answer-key-input" className="text-xs font-semibold text-slate-700">
-              3. 출제자 정답표 (블라인드 대조용)
+              2. 출제자 정답표 (블라인드 대조용)
             </label>
             <button
               type="button"
@@ -641,7 +579,7 @@ export function UploadAndSetupPanel({
 
         <div>
           <label htmlFor="blueprint-input" className="block text-xs font-semibold text-slate-700 mb-1">
-            4. 이원목적분류표 / 성취기준 (선택)
+            3. 이원목적분류표 / 성취기준 (선택)
           </label>
           <textarea
             id="blueprint-input"
@@ -657,10 +595,10 @@ export function UploadAndSetupPanel({
         </div>
       </div>
 
-      {/* 5. 서술형·논술형 채점기준표(루브릭) 입력 */}
+      {/* 4. 서술형·논술형 채점기준표(루브릭) 입력 */}
       <div className="mt-3">
         <label htmlFor="rubric-input" className="block text-xs font-semibold text-slate-700 mb-1">
-          5. 서술형·논술형 채점기준표(루브릭) (선택 — 부분점수 논란·가상 학생 답안 3종 모의 채점)
+          4. 서술형·논술형 채점기준표(루브릭) (선택 — 부분점수 논란·가상 학생 답안 3종 모의 채점)
         </label>
         <textarea
           id="rubric-input"
