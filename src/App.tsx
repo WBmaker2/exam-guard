@@ -230,6 +230,7 @@ export default function App() {
         <SecurityNoticeModal
           open={securityModalOpen}
           alreadyAccepted={securityAccepted}
+          initialApiKey={config.apiKey}
           onConfirm={acceptSecurityGate}
           onClose={() => setSecurityModalOpen(false)}
         />

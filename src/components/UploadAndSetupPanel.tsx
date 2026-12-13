@@ -398,15 +398,13 @@ export function UploadAndSetupPanel({
               </button>
             </div>
 
-            <select
-              aria-label="Gemini 모델 선택"
-              value={config.model}
-              onChange={(e) => onUpdateConfig('model', e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 focus:border-blue-600"
+            <div
+              data-testid="fixed-model-badge"
+              title="본 앱은 무료 티어 최적화를 위해 gemini-3.5-flash-lite 모델로 고정되어 있습니다."
+              className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700"
             >
-              <option value={DEFAULT_AUDIT_MODEL}>gemini-3.5-flash-lite (권장)</option>
-              <option value="gemini-4-hydrogen">gemini-4-hydrogen (고성능)</option>
-            </select>
+              {DEFAULT_AUDIT_MODEL} (고정)
+            </div>
           </div>
           <p className="mt-1 text-[11px] text-slate-500">
             위 <strong>무료 API 키 발급받기</strong> 링크에서 구글 계정으로 무료 키를 바로 생성·복사해 붙여넣으세요.
@@ -528,10 +526,10 @@ export function UploadAndSetupPanel({
               <span className="inline-flex flex-col">
                 <span className="inline-flex items-center gap-1">
                   <ShieldCheck className="h-3.5 w-3.5 text-rose-700" aria-hidden="true" />
-                  CRITICAL 이슈 상위 모델 자동 더블체크
+                  CRITICAL 이슈 2차 교차 자동 더블체크
                 </span>
                 <span className="mt-0.5 text-[11px] font-normal text-slate-500">
-                  치명 결함 문항만 gemini-4-hydrogen으로 2차 교차 검증해 오탐을 최소화합니다.
+                  치명 결함 문항만 gemini-3.5-flash-lite(심층 추론)로 2차 교차 검증해 오탐을 최소화합니다.
                 </span>
               </span>
             </label>

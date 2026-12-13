@@ -2,7 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import type { UploadedRemoteFile } from '../../types/examAudit';
 
 export const DEFAULT_AUDIT_MODEL = 'gemini-3.5-flash-lite';
-export const DOUBLE_CHECK_MODEL = 'gemini-4-hydrogen';
+export const DOUBLE_CHECK_MODEL = DEFAULT_AUDIT_MODEL;
 export const INLINE_PDF_MAX_BYTES = 20 * 1024 * 1024; // 20 MB
 
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
@@ -151,7 +151,7 @@ export async function callGeminiInteraction(
   options: InteractionCallOptions
 ): Promise<InteractionCallResult> {
   const ai = createGeminiClient(options.apiKey);
-  const model = options.model || DEFAULT_AUDIT_MODEL;
+  const model = DEFAULT_AUDIT_MODEL;
   const maxRetries = options.maxRetries ?? 3;
 
   const requestPayload: Record<string, unknown> = {

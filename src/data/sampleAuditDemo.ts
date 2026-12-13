@@ -260,7 +260,7 @@ print("해:", sols, "정답 일치 보기:", matches)
           estimatedDifficulty: '중',
         },
         doubleCheck: {
-          modelUsed: 'gemini-4-hydrogen (데모 더블체크)',
+          modelUsed: 'gemini-3.5-flash-lite (데모 2차 더블체크)',
           verdict: 'CONFIRMED',
           aiDerivedAnswers: ['2', '4'],
           summary:

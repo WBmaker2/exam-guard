@@ -448,8 +448,8 @@ export function AuditFeedTab({
                         data-testid={`double-check-btn-${item.itemNumber}`}
                         title={
                           hasApiKey
-                            ? '상위 추론 모델(gemini-4-hydrogen)로 오탐 여부를 2차 교차 검증합니다.'
-                            : 'API 키 입력 시 상위 모델 2차 더블체크를 실행할 수 있습니다.'
+                            ? 'gemini-3.5-flash-lite 심층 추론으로 오탐 여부를 2차 교차 검증합니다.'
+                            : 'API 키 입력 시 2차 교차 더블체크를 실행할 수 있습니다.'
                         }
                         className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
                       >
@@ -458,7 +458,7 @@ export function AuditFeedTab({
                         ) : (
                           <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
-                        <span>{isDoubleChecking ? '더블체크 중...' : '상위 모델 더블체크'}</span>
+                        <span>{isDoubleChecking ? '더블체크 중...' : '2차 교차 더블체크'}</span>
                       </button>
                     )}
                   </div>

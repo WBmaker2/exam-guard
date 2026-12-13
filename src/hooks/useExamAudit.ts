@@ -136,8 +136,12 @@ export function useExamAudit() {
     setStatusNotice(msg);
   }, []);
 
-  const acceptSecurityGate = useCallback((tier: ApiTier) => {
-    setConfig((prev) => ({ ...prev, apiTier: tier }));
+  const acceptSecurityGate = useCallback((tier: ApiTier, apiKey?: string) => {
+    setConfig((prev) => ({
+      ...prev,
+      apiTier: tier,
+      ...(apiKey !== undefined ? { apiKey } : {}),
+    }));
     setSecurityAccepted(true);
     setSecurityModalOpen(false);
   }, []);
@@ -667,7 +671,7 @@ export function useExamAudit() {
     async (itemNumber: string) => {
       if (!result) return;
       if (!config.apiKey.trim()) {
-        setErrorMessage('상위 모델 2차 더블체크를 실행하려면 Google AI Studio API 키를 입력해 주세요.');
+        setErrorMessage('2차 교차 더블체크를 실행하려면 Google AI Studio API 키를 입력해 주세요.');
         return;
       }
       const parsedItem = result.parsedItems.find(

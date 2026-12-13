@@ -83,7 +83,7 @@ function throwIfAborted(signal?: AbortSignal) {
  * - AbortController 중단 시 이미 완료된 배치 검토 결과를 보존
  * - Stage 3: 이원목적분류표·성취기준 + 문항 간 단서 누설(Clueing) 교차 탐지
  * - Stage 4: 서술형 채점기준표(루브릭) 정밀 감사 + 가상 학생 답안 3종 모의 채점
- * - (선택) CRITICAL 문항 상위 모델(gemini-4-hydrogen) 자동 더블체크
+ * - (선택) CRITICAL 문항 2차 교차 더블체크 (gemini-3.5-flash-lite)
  */
 export async function runExamAuditPipeline({
   file,
@@ -94,7 +94,7 @@ export async function runExamAuditPipeline({
   onRemoteFileUploaded,
   onPageImagesReady,
 }: RunAuditPipelineParams): Promise<AuditSessionResult> {
-  const model = config.model || DEFAULT_AUDIT_MODEL;
+  const model = DEFAULT_AUDIT_MODEL;
   const profileId = config.subjectProfile || inferSubjectProfile(config.subject);
   const isHwpxSource = file.name.toLowerCase().endsWith('.hwpx');
   const isImageSource = file.type.startsWith('image/');
@@ -573,13 +573,13 @@ ${JSON.stringify(
     }
   }
 
-  // 선택: CRITICAL 문항 상위 모델(gemini-4-hydrogen) 자동 더블체크
+  // 선택: CRITICAL 문항 2차 교차 자동 더블체크 (gemini-3.5-flash-lite)
   if (!signal?.aborted && config.autoDoubleCheckCritical) {
     const criticalAudits = finalAudits.filter((a) => a.severity === 'CRITICAL').slice(0, 5);
     if (criticalAudits.length > 0) {
       onProgress({
         stage: 'double_checking',
-        message: `CRITICAL ${criticalAudits.length}건에 대해 상위 모델(${DOUBLE_CHECK_MODEL}) 2차 교차 더블체크 수행 중...`,
+        message: `CRITICAL ${criticalAudits.length}건에 대해 ${DOUBLE_CHECK_MODEL} 2차 교차 더블체크 수행 중...`,
         percent: 95,
       });
       for (const crit of criticalAudits) {
@@ -635,7 +635,7 @@ ${JSON.stringify(
 }
 
 /**
- * CRITICAL 판정 문항에 대해 상위 추론 모델(gemini-4-hydrogen)로 2차 교차 더블체크를 수행해
+ * CRITICAL 판정 문항에 대해 gemini-3.5-flash-lite 심층 추론으로 2차 교차 더블체크를 수행해
  * 오탐(False Positive) 여부를 검증합니다.
  */
 export async function doubleCheckCriticalItem(params: {
@@ -701,7 +701,7 @@ export async function doubleCheckCriticalItem(params: {
     aiDerivedAnswers: secondAnswers,
     summary:
       second?.independentSolution ||
-      '2차 상위 모델 교차 검증이 완료되었습니다. 독립 풀이 결과를 확인해 주십시오.',
+      '2차 교차 검증이 완료되었습니다. 독립 풀이 결과를 확인해 주십시오.',
     checkedAt: new Date().toISOString(),
   };
 }
@@ -720,7 +720,7 @@ export async function reAuditSingleItem({
   existingAlignment,
   existingTeacherNote,
 }: ReAuditSingleItemParams): Promise<ExamItemAudit> {
-  const model = config.model || DEFAULT_AUDIT_MODEL;
+  const model = DEFAULT_AUDIT_MODEL;
   const pageImages: Record<number, string> = {};
 
   if (cachedPageImage) {
